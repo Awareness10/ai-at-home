@@ -19,8 +19,9 @@ Tuning knobs are documented at the top of `run-bolt.sh` (`NCMOE`, `CTX`, `UBATCH
 | Path | What |
 |---|---|
 | `run-bolt.sh` | Starts llama-server (expert offload, DFlash drafter, MCP tools) and SearXNG |
+| `templates/nemotron-bolt.jinja` | The model's chat template plus today's date in the system prompt (rendered per request with `strftime_now`); `nemotron-bolt.orig.jinja` is the unmodified original |
 | `mcp/mcp.json` | MCP servers llama-server exposes as tools |
-| `mcp/web/web_tools.py` | `web_search` (SearXNG, DuckDuckGo Lite fallback) and `web_fetch` (page → markdown) |
+| `mcp/web/web_tools.py` | `web_search` (SearXNG, DuckDuckGo Lite fallback; reads the top 2 results and attaches the best-matching passages) and `web_fetch` (page → markdown) |
 | `mcp/web/render.mjs` | Headless Chromium fallback for `web_fetch` |
 | `mcp/mcp-filter.py` | Allowlist proxy for Playwright MCP (`browser_*` tools; blocks unsafe ones) |
 | `searxng/run.sh` | Native SearXNG (no Docker) |

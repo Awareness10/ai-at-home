@@ -33,6 +33,7 @@ args=(
   --batch-size "${BATCH:-2048}" --ubatch-size "${UBATCH:-2048}"
   --cache-type-k q8_0 --cache-type-v q8_0
   --flash-attn on --jinja
+  --chat-template-file templates/nemotron-bolt.jinja   # model template + today's date
   --alias nemotron-bolt
   --temp 1.0 --top-p 0.95
   --host "$HOST" --port "$PORT"
