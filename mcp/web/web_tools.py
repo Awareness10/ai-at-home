@@ -1,0 +1,406 @@
+# Runs with mcp/web/.venv/bin/python (launched directly by llama-server, no wrapper,
+# so it exits cleanly with the server). Dependencies:
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["httpx==0.28.1", "trafilatura==2.3.1", "pypdf==6.20.0"]
+# ///
+"""Minimal stdio MCP server with two research tools, modelled on Claude's WebSearch/WebFetch.
+
+  search(query, ...)  -> numbered results (title, URL, snippet) from local SearXNG,
+                         falling back to DuckDuckGo Lite if SearXNG is down
+  fetch(url, ...)     -> the page's main text as compact markdown, paged with offset,
+                         falling back to a headless browser when blocked or JS-only
+
+llama-server prefixes tools with the server name, so with server "web" the model sees
+web_search and web_fetch.
+"""
+from __future__ import annotations
+
+import ipaddress
+import json
+import re
+import socket
+import subprocess
+import sys
+import time
+from html import unescape
+from io import BytesIO
+from pathlib import Path
+from urllib.parse import urlparse, quote
+
+import httpx
+import trafilatura
+
+SEARXNG = "http://127.0.0.1:8888/search"
+RENDER = Path(__file__).with_name("render.mjs")
+NODE = "@NODE@"
+UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+      "Chrome/155.0.0.0 Safari/537.36")
+HEADERS = {
+    "User-Agent": UA,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+MAX_BYTES = 8_000_000
+CACHE_TTL = 15 * 60
+DEFAULT_CHARS = 10_000
+_cache: dict[str, tuple[float, dict]] = {}
+
+TOOLS = [
+    {
+        "name": "search",
+        "description": (
+            "Search the web. Returns a numbered list of results with title, URL and a short snippet.\n"
+            "- Use this FIRST whenever you need current information or don't know the exact URL. "
+            "Never guess URLs; take them from search results.\n"
+            "- Snippets are short and may be outdated: call web_fetch on the most relevant 1-3 URLs "
+            "to read the actual page before answering.\n"
+            "- Don't add a year to queries unless the user asked about a specific year; each result "
+            "list shows today's date.\n"
+            "- Keep queries short and specific (3-8 words). If results are poor, rephrase rather than "
+            "repeating the same query. Use time_range for recent events.\n"
+            "- For live data (prices, weather, scores, exchange rates) use the default general category "
+            "and fetch one dedicated live page (e.g. the coin's page on a price site); use category=news "
+            "only for news events.\n"
+            "- When you answer, cite the URLs you used."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search query"},
+                "max_results": {"type": "integer", "description": "Number of results (default 8, max 20)"},
+                "time_range": {"type": "string", "enum": ["day", "week", "month", "year"],
+                               "description": "Only results from this period"},
+                "category": {"type": "string", "enum": ["general", "news", "science", "it"],
+                             "description": "Result category (default general)"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "fetch",
+        "description": (
+            "Fetch a web page and return its main content as readable markdown (navigation, ads and "
+            "cookie banners removed). Also reads PDFs and plain text.\n"
+            "- Use for URLs from web_search results or URLs the user gave you.\n"
+            "- Long pages are returned in chunks: if the result says more content remains, call again "
+            "with the given offset only if you need more.\n"
+            "- On an error, read the hint: for 404 search for the right page instead of guessing; "
+            "if a site blocks access, try a different result.\n"
+            "- Results are cached for 15 minutes, so re-fetching the same URL is cheap."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "Full URL (https://...)"},
+                "offset": {"type": "integer", "description": "Character offset to continue from (default 0)"},
+                "max_chars": {"type": "integer",
+                              "description": f"Max characters to return (default {DEFAULT_CHARS}, max 30000)"},
+            },
+            "required": ["url"],
+        },
+    },
+]
+
+
+# ---------------------------------------------------------------- helpers
+class ToolError(Exception):
+    pass
+
+
+def _is_public_host(host: str) -> bool:
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror:
+        raise ToolError(f"Could not resolve domain '{host}'. Check the spelling, or use web_search "
+                        "to find the right site.")
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False
+    return True
+
+
+def _check_url(url: str) -> str:
+    url = url.strip()
+    if not re.match(r"^https?://", url, re.I):
+        url = "https://" + url
+    p = urlparse(url)
+    if not p.hostname:
+        raise ToolError(f"Invalid URL: {url}")
+    if not _is_public_host(p.hostname):
+        raise ToolError("Refusing to fetch local or private network addresses.")
+    return url
+
+
+def _client() -> httpx.Client:
+    def guard(request: httpx.Request):  # re-check every redirect hop
+        if not _is_public_host(request.url.host):
+            raise ToolError("Redirected to a local/private address; refusing.")
+    return httpx.Client(headers=HEADERS, follow_redirects=True, max_redirects=6,
+                        timeout=httpx.Timeout(20.0, connect=8.0), event_hooks={"request": [guard]},
+                        http2=False)
+
+
+HINTS = {
+    400: "The server rejected the request. Check the URL.",
+    401: "This page needs a login. Try a different source.",
+    403: "The site is blocking automated access. Try a different result from web_search.",
+    404: "Page not found. Do not guess URLs: use web_search to find the correct page.",
+    410: "The page was removed. Use web_search to find a current source.",
+    429: "Rate limited by the site. Try a different source.",
+    451: "Unavailable for legal reasons. Try a different source.",
+}
+
+
+def _hint(status: int) -> str:
+    if status in HINTS:
+        return HINTS[status]
+    if status >= 500:
+        return "The site has a server error. Try again later or use a different source."
+    if status >= 400:
+        return "The site refused the request (possibly rate limiting or bot protection). Try a different source."
+    return ""
+
+
+def _extract_html(html: str, url: str) -> tuple[str, str]:
+    meta = trafilatura.extract_metadata(html)
+    title = (meta.title if meta and meta.title else "") or ""
+    text = trafilatura.extract(html, url=url, output_format="markdown", include_tables=True,
+                               include_links=False, include_comments=False, favor_recall=True) or ""
+    if len(text) < 200:  # fallback: visible text of the whole body
+        body = re.sub(r"(?is)<(script|style|noscript|svg|head)[^>]*>.*?</\1>", " ", html)
+        body = re.sub(r"(?s)<[^>]+>", " ", body)
+        alt = re.sub(r"\s+", " ", unescape(body)).strip()
+        if len(alt) > len(text):
+            text = alt
+    return title, _tidy(text)
+
+
+def _tidy(text: str) -> str:
+    """Join fragment-per-line output (table layouts like Hacker News) into readable lines."""
+    lines = [l.strip() for l in text.splitlines()]
+    nonempty = [l for l in lines if l]
+    if nonempty and sum(map(len, nonempty)) / len(nonempty) < 30:
+        text = re.sub(r"(?<!\n)\n(?!\n)", " ", "\n".join(lines))
+        text = re.sub(r" *\( *([^()\n]{1,60}?) *\) *", r" (\1) ", text)
+    text = re.sub(r"<sup>.*?</sup>", "", text)              # citation markers like [1]
+    text = re.sub(r"(?m)^\s*\\?\[edit\\?\]\s*$\n?", "", text)  # wiki [edit] links
+    text = re.sub(r"[ \t]+", " ", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _looks_blocked(status: int, text: str) -> bool:
+    if status in (401, 403, 429, 503):
+        return True
+    if status >= 400:  # real errors like 404: a browser won't help
+        return False
+    low = text[:3000].lower()
+    signals = ("enable javascript", "verify you are human", "are you a robot", "captcha",
+               "checking your browser", "access denied", "just a moment")
+    return len(text) < 300 or any(s in low for s in signals)
+
+
+def _render(url: str) -> dict | None:
+    try:
+        out = subprocess.run([NODE, str(RENDER), url, "25000"], capture_output=True, text=True,
+                             timeout=45)
+        data = json.loads(out.stdout or "{}")
+        return None if "error" in data or not data.get("html") else data
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------- fetch
+def _load(url: str) -> dict:
+    hit = _cache.get(url)
+    if hit and time.time() - hit[0] < CACHE_TTL:
+        return hit[1]
+
+    status, final_url, title, text, via = 0, url, "", "", "http"
+    err = None
+    try:
+        with _client() as c, c.stream("GET", url) as r:
+            status, final_url = r.status_code, str(r.url)
+            ctype = r.headers.get("content-type", "").lower()
+            chunks, size = [], 0
+            for chunk in r.iter_bytes():
+                size += len(chunk)
+                if size > MAX_BYTES:
+                    break
+                chunks.append(chunk)
+            raw = b"".join(chunks)
+        if "pdf" in ctype or final_url.lower().endswith(".pdf"):
+            from pypdf import PdfReader
+            reader = PdfReader(BytesIO(raw))
+            title = (reader.metadata.title if reader.metadata and reader.metadata.title else "")
+            text = "\n\n".join(f"[page {i + 1}]\n{(p.extract_text() or '').strip()}"
+                               for i, p in enumerate(reader.pages))
+        elif "html" in ctype or "xml" in ctype or not ctype:
+            title, text = _extract_html(raw.decode(r.encoding or "utf-8", errors="replace"), final_url)
+        elif ctype.startswith("text/") or "json" in ctype:
+            text = raw.decode(r.encoding or "utf-8", errors="replace")
+        else:
+            raise ToolError(f"Unsupported content type '{ctype}' (not a web page, PDF or text).")
+    except ToolError:
+        raise
+    except httpx.TimeoutException:
+        err = "timed out"
+    except httpx.HTTPError as e:
+        err = type(e).__name__
+
+    if err or _looks_blocked(status, text):
+        rendered = _render(url)
+        if rendered:
+            r_title, r_text = _extract_html(rendered["html"], rendered["url"])
+            if len(r_text) > len(text):
+                status, final_url, title, text, via = (rendered["status"] or status, rendered["url"],
+                                                       r_title or rendered.get("title", ""), r_text,
+                                                       "headless browser")
+    if err and not text:
+        raise ToolError(f"Request failed ({err}). The site may be down or slow; try a different source.")
+
+    doc = {"status": status, "url": final_url, "title": title, "text": text, "via": via}
+    if 200 <= status < 400 and text:
+        _cache[url] = (time.time(), doc)
+    return doc
+
+
+def fetch(url: str, offset: int = 0, max_chars: int = DEFAULT_CHARS) -> str:
+    url = _check_url(url)
+    max_chars = max(1000, min(int(max_chars or DEFAULT_CHARS), 30_000))
+    offset = max(0, int(offset or 0))
+    doc = _load(url)
+    status, text = doc["status"], doc["text"]
+    head = [f"URL: {doc['url']}", f"Status: {status}"]
+    if doc["title"]:
+        head.insert(0, f"Title: {doc['title']}")
+    if doc["via"] != "http":
+        head.append(f"Fetched via: {doc['via']}")
+    if status >= 400:
+        hint = _hint(status)
+        preview = text[:500]
+        return "\n".join(head + [f"Error: HTTP {status}. {hint}"] +
+                         ([f"Page text preview:\n{preview}"] if preview else []))
+    if not text:
+        return "\n".join(head + ["The page has no readable text (it may be an app that needs a "
+                                 "login, or mostly images). Try a different source."])
+    chunk = text[offset:offset + max_chars]
+    if not chunk:
+        return "\n".join(head + [f"Offset {offset} is past the end of the page ({len(text)} chars)."])
+    end = offset + len(chunk)
+    head.append(f"Content: chars {offset}-{end} of {len(text)}")
+    out = "\n".join(head) + "\n\n" + chunk
+    if end < len(text):
+        out += (f"\n\n[... {len(text) - end} more characters. Call web_fetch with offset={end} "
+                "to continue, only if needed.]")
+    return out
+
+
+# ---------------------------------------------------------------- search
+def _searxng(query: str, n: int, time_range: str | None, category: str | None) -> list[dict]:
+    params = {"q": query, "format": "json", "categories": category or "general", "language": "en"}
+    if time_range:
+        params["time_range"] = time_range
+    r = httpx.get(SEARXNG, params=params, timeout=15)
+    r.raise_for_status()
+    out = []
+    for item in r.json().get("results", []):
+        out.append({"title": item.get("title", ""), "url": item.get("url", ""),
+                    "snippet": item.get("content", ""), "date": item.get("publishedDate") or "",
+                    "engines": ",".join(item.get("engines", []))})
+        if len(out) >= n:
+            break
+    return out
+
+
+def _ddg_lite(query: str, n: int) -> list[dict]:
+    r = httpx.post("https://lite.duckduckgo.com/lite/", data={"q": query}, headers=HEADERS,
+                   timeout=15, follow_redirects=True)
+    r.raise_for_status()
+    html = r.text
+    links = re.findall(r'<a[^>]+href="([^"]+)"[^>]*class=.result-link.[^>]*>(.*?)</a>', html, re.S)
+    snippets = re.findall(r"<td[^>]*class=.result-snippet.[^>]*>(.*?)</td>", html, re.S)
+    clean = lambda s: re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", "", s))).strip()
+    out = []
+    for i, (href, title) in enumerate(links[:n]):
+        m = re.search(r"uddg=([^&]+)", href)
+        url = httpx.URL("http://x/?u=" + m.group(1)).params["u"] if m else href
+        out.append({"title": clean(title), "url": url,
+                    "snippet": clean(snippets[i]) if i < len(snippets) else "", "date": "",
+                    "engines": "duckduckgo-lite"})
+    return out
+
+
+def search(query: str, max_results: int = 8, time_range: str | None = None,
+           category: str | None = None) -> str:
+    query = (query or "").strip()
+    if not query:
+        raise ToolError("Empty query.")
+    n = max(1, min(int(max_results or 8), 20))
+    note = ""
+    try:
+        results = _searxng(query, n, time_range, category)
+    except Exception:
+        note = "(local search engine unavailable, used DuckDuckGo Lite fallback)\n"
+        try:
+            results = _ddg_lite(query, n)
+        except Exception as e:
+            raise ToolError(f"Search failed: {type(e).__name__}. Try again in a moment.")
+    if not results:
+        return note + f"No results for '{query}'. Try fewer or different keywords."
+    lines = [note + f"Results for '{query}' (today is {time.strftime('%A %Y-%m-%d')}):"]
+    for i, r in enumerate(results, 1):
+        date = f" ({r['date'][:10]})" if r["date"] else ""
+        lines.append(f"\n{i}. {r['title']}{date}\n   {r['url']}\n   {r['snippet'][:300]}")
+    lines.append("\nNext: web_fetch the most relevant URLs to read the full pages.")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- MCP stdio loop
+def _reply(msg_id, result=None, error=None):
+    msg = {"jsonrpc": "2.0", "id": msg_id}
+    msg["error" if error else "result"] = error or result
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+
+
+def main() -> None:
+    handlers = {"search": search, "fetch": fetch}
+    for line in sys.stdin:
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        method, msg_id = msg.get("method"), msg.get("id")
+        if msg_id is None:
+            continue  # notification
+        if method == "initialize":
+            _reply(msg_id, {"protocolVersion": msg.get("params", {}).get("protocolVersion", "2025-06-18"),
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "web-tools", "version": "1.0"}})
+        elif method == "tools/list":
+            _reply(msg_id, {"tools": TOOLS})
+        elif method == "tools/call":
+            params = msg.get("params", {})
+            fn = handlers.get(params.get("name"))
+            if not fn:
+                _reply(msg_id, error={"code": -32601, "message": f"unknown tool {params.get('name')}"})
+                continue
+            try:
+                text, is_err = fn(**(params.get("arguments") or {})), False
+            except ToolError as e:
+                text, is_err = f"Error: {e}", True
+            except TypeError as e:
+                text, is_err = f"Error: bad arguments ({e})", True
+            except Exception as e:  # never crash the server on one bad page
+                text, is_err = f"Error: {type(e).__name__}: {e}", True
+            _reply(msg_id, {"content": [{"type": "text", "text": text}], "isError": is_err})
+        elif method == "ping":
+            _reply(msg_id, {})
+        else:
+            _reply(msg_id, error={"code": -32601, "message": f"method not found: {method}"})
+
+
+if __name__ == "__main__":
+    main()

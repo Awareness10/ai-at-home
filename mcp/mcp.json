@@ -1,0 +1,44 @@
+{
+  "mcpServers": {
+    "web": {
+      "command": "@ROOT@/mcp/web/.venv/bin/python",
+      "args": [
+        "@ROOT@/mcp/web/web_tools.py"
+      ],
+      "cwd": "@ROOT@/mcp/web",
+      "timeout_ms": 90000
+    },
+    "browser": {
+      "command": "/usr/bin/python3",
+      "args": [
+        "-I",
+        "@ROOT@/mcp/mcp-filter.py",
+        "--allow",
+        "browser_navigate,browser_navigate_back,browser_snapshot,browser_find,browser_click,browser_type,browser_press_key,browser_fill_form,browser_select_option,browser_hover,browser_wait_for,browser_tabs,browser_handle_dialog,browser_close",
+        "--strip-prefix",
+        "browser_",
+        "--describe",
+        "browser_navigate=Interactive browser: use ONLY when you need to click, type, log in, fill forms or the page needs JavaScript interaction. To search, use web_search; to read a page, use web_fetch (faster, cleaner).",
+        "--",
+        "@NODE@",
+        "@ROOT@/mcp/playwright/node_modules/@playwright/mcp/cli.js",
+        "--browser",
+        "chromium",
+        "--headless",
+        "--isolated",
+        "--viewport-size",
+        "1280x900",
+        "--timeout-navigation",
+        "30000",
+        "--output-dir",
+        "@ROOT@/mcp/playwright/workspace",
+        "--output-max-size",
+        "52428800",
+        "--user-agent",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"
+      ],
+      "cwd": "@ROOT@/mcp/playwright/workspace",
+      "timeout_ms": 60000
+    }
+  }
+}

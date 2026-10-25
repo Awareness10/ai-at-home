@@ -1,0 +1,37 @@
+# ai-at-home
+
+Local LLM on an RTX 4070 Ti SUPER (16 GB) + 32 GB RAM: NVIDIA Nemotron 3.5 Bolt 74B-A9B
+(24GB IQ2 GGUF) on llama.cpp, with MoE expert offloading to RAM, a web UI reachable from the
+phone, and web search/browse tools.
+
+## Run
+
+```sh
+./run-bolt.sh          # llama-server on :8080 (web UI + OpenAI API) and SearXNG on 127.0.0.1:8888
+./mdns-alias.sh        # optional: publish llm.local for phones on the same Wi-Fi
+```
+
+Tuning knobs are documented at the top of `run-bolt.sh` (`NCMOE`, `CTX`, `UBATCH`, `SPEC`,
+`BROWSER`, `SEARCH`, ...).
+
+## Layout
+
+| Path | What |
+|---|---|
+| `run-bolt.sh` | Starts llama-server (expert offload, DFlash drafter, MCP tools) and SearXNG |
+| `mcp/mcp.json` | MCP servers llama-server exposes as tools |
+| `mcp/web/web_tools.py` | `web_search` (SearXNG, DuckDuckGo Lite fallback) and `web_fetch` (page → markdown) |
+| `mcp/web/render.mjs` | Headless Chromium fallback for `web_fetch` |
+| `mcp/mcp-filter.py` | Allowlist proxy for Playwright MCP (`browser_*` tools; blocks unsafe ones) |
+| `searxng/run.sh` | Native SearXNG (no Docker) |
+
+## Not in git (recreate)
+
+| Path | How |
+|---|---|
+| `models/nemotron-bolt/` | `hf download nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF` (+ `-LiLiCorr-GGUF` drafter) |
+| `llama.cpp/` | `git clone https://github.com/ggml-org/llama.cpp` (tested at `a55c16e`), `cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89 && cmake --build build -j` |
+| `searxng/src/` | `git clone https://github.com/searxng/searxng searxng/src` (tested at `ef0ec03`) |
+| `searxng/.venv/` | `uv venv --python 3.13 searxng/.venv && uv pip install --python searxng/.venv/bin/python -r searxng/src/requirements.txt` |
+| `mcp/web/.venv/` | `uv venv --python 3.13 mcp/web/.venv && uv pip install --python mcp/web/.venv/bin/python httpx==0.28.1 trafilatura==2.3.1 pypdf==6.20.0` |
+| `mcp/playwright/node_modules/` | `cd mcp/playwright && npm ci && node node_modules/playwright-core/cli.js install chromium` |

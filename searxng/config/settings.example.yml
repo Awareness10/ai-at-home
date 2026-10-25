@@ -1,0 +1,16 @@
+use_default_settings: true
+general:
+  instance_name: "ai-at-home search"
+server:
+  bind_address: "127.0.0.1"
+  port: 8888
+  secret_key: "CHANGE_ME"   # run.sh generates one on first start
+  limiter: false          # only reachable from this PC
+  image_proxy: false
+search:
+  safe_search: 0
+  formats:
+    - html
+    - json                # needed for the web_search tool
+ui:
+  static_use_hash: true

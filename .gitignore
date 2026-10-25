@@ -1,0 +1,14 @@
+# Large or rebuildable
+models/
+llama.cpp/
+searxng/src/
+**/.venv/
+**/node_modules/
+__pycache__/
+
+# Runtime output
+mcp/playwright/workspace/
+.playwright-mcp/
+
+# Secrets (searxng/config/settings.example.yml is the template)
+searxng/config/settings.yml
