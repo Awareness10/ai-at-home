@@ -27,7 +27,7 @@ from html import unescape
 from io import BytesIO
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, wait
-from urllib.parse import urlparse, quote
+from urllib.parse import urljoin, urlparse, quote
 
 import httpx
 import trafilatura
@@ -46,6 +46,7 @@ MAX_BYTES = 8_000_000
 CACHE_TTL = 15 * 60
 DEFAULT_CHARS = 10_000
 _cache: dict[str, tuple[float, dict]] = {}
+_not_found: dict[str, int] = {}  # 404s per host, to stop URL-guessing loops
 
 TOOLS = [
     {
@@ -64,6 +65,11 @@ TOOLS = [
             "- For live data (prices, weather, scores, exchange rates) use the default general category "
             "(its extracts usually contain the live value); use category=news "
             "only for news events.\n"
+            "- To list items on an index page (blog posts, releases, trending repos), web_fetch it and "
+            "use its 'Links on this page' list.\n"
+            "- For 'latest version' questions, do not trust your own memory: versions change after "
+            "training. Confirm from an official source (release notes, download page, PyPI, crates.io, "
+            "npm, GitHub releases) and check that the release date is close to today's date.\n"
             "- When you answer, cite the URLs you used."
         ),
         "inputSchema": {
@@ -73,8 +79,9 @@ TOOLS = [
                 "max_results": {"type": "integer", "description": "Number of results (default 8, max 20)"},
                 "time_range": {"type": "string", "enum": ["day", "week", "month", "year"],
                                "description": "Only results from this period"},
-                "category": {"type": "string", "enum": ["general", "news", "science", "it"],
-                             "description": "Result category (default general)"},
+                "category": {"type": "string", "enum": ["general", "news"],
+                             "description": "general (default; docs, release notes, prices, facts) "
+                                            "or news (news events only)"},
                 "extracts": {"type": "integer",
                              "description": "How many top results to read and extract (default 2, 0-4)"},
             },
@@ -194,6 +201,44 @@ def _tidy(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
+_A_TAG = re.compile(r"(?is)<a\b[^>]*?href\s*=\s*[\"']([^\"'#][^\"']*)[\"'][^>]*>(.*?)</a>")
+_JUNK_LINK = re.compile(r"(?i)(login|log-in|signin|sign-in|signup|sign-up|register|password_reset|"
+                        r"privacy|terms|cookie|legal|/help/?$|javascript:|mailto:|tel:)")
+_JUNK_TEXT = {"skip to content", "sign in", "sign up", "log in", "home", "menu", "more", "close",
+              "next", "previous", "share", "subscribe", "contact", "about", "careers", "pricing"}
+MAX_LINKS = 30
+
+
+def _extract_links(html: str, base_url: str) -> list[tuple[str, str]]:
+    """Meaningful links (text, absolute URL), same-site first, so the model can follow real links
+    instead of guessing URLs on index pages (blogs, release lists, trending pages)."""
+    base_host = urlparse(base_url).hostname or ""
+    # Site menus and footers aren't content: drop them so the list shows the page's own items
+    body = re.sub(r"(?is)<(header|nav|footer|aside)\b[^>]*>.*?</\1>", " ", html)
+    # Items in <article> blocks (repo rows, blog posts, news items) come first
+    articles = " ".join(re.findall(r"(?is)<article\b[^>]*>.*?</article>", body))
+    base_path = urlparse(base_url).path.rstrip("/")
+    seen, same, other = set(), [], []
+    for href, inner in _A_TAG.findall(articles) + _A_TAG.findall(body):
+        text = re.sub(r"\s+", " ", unescape(re.sub(r"(?s)<[^>]+>", " ", inner))).strip()
+        url = urljoin(base_url, unescape(href.strip()))
+        if not url.startswith(("http://", "https://")) or _JUNK_LINK.search(url):
+            continue
+        parsed = urlparse(url)
+        if parsed.query and parsed.hostname == urlparse(base_url).hostname \
+                and parsed.path.rstrip("/") == base_path:
+            continue  # filter/sort variants of this same page (?lang=..., ?since=...)
+        if len(text) < 2 or len(text) > 120 or text.lower() in _JUNK_TEXT \
+                or re.fullmatch(r"[\d.,kKmM+ ]+", text):  # star/fork/comment counts
+            continue
+        key = url.split("#")[0].rstrip("/")
+        if key in seen or key == base_url.split("#")[0].rstrip("/"):
+            continue
+        seen.add(key)
+        (same if (urlparse(url).hostname or "").endswith(base_host) else other).append((text, url))
+    return (same + other)[:MAX_LINKS]
+
+
 def _looks_blocked(status: int, text: str) -> bool:
     if status in (401, 403, 429, 503):
         return True
@@ -222,6 +267,7 @@ def _load(url: str, render: bool = True, timeout: float = 20.0) -> dict:
         return hit[1]
 
     status, final_url, title, text, via = 0, url, "", "", "http"
+    links: list[tuple[str, str]] = []
     err = None
     try:
         with _client(timeout) as c, c.stream("GET", url) as r:
@@ -241,7 +287,9 @@ def _load(url: str, render: bool = True, timeout: float = 20.0) -> dict:
             text = "\n\n".join(f"[page {i + 1}]\n{(p.extract_text() or '').strip()}"
                                for i, p in enumerate(reader.pages))
         elif "html" in ctype or "xml" in ctype or not ctype:
-            title, text = _extract_html(raw.decode(r.encoding or "utf-8", errors="replace"), final_url)
+            html_doc = raw.decode(r.encoding or "utf-8", errors="replace")
+            title, text = _extract_html(html_doc, final_url)
+            links = _extract_links(html_doc, final_url)
         elif ctype.startswith("text/") or "json" in ctype:
             text = raw.decode(r.encoding or "utf-8", errors="replace")
         else:
@@ -261,10 +309,12 @@ def _load(url: str, render: bool = True, timeout: float = 20.0) -> dict:
                 status, final_url, title, text, via = (rendered["status"] or status, rendered["url"],
                                                        r_title or rendered.get("title", ""), r_text,
                                                        "headless browser")
+                links = _extract_links(rendered["html"], rendered["url"])
     if err and not text:
         raise ToolError(f"Request failed ({err}). The site may be down or slow; try a different source.")
 
-    doc = {"status": status, "url": final_url, "title": title, "text": text, "via": via}
+    doc = {"status": status, "url": final_url, "title": title, "text": text, "via": via,
+           "links": links}
     if 200 <= status < 400 and text:
         _cache[url] = (time.time(), doc)
     return doc
@@ -281,6 +331,15 @@ def fetch(url: str, offset: int = 0, max_chars: int = DEFAULT_CHARS) -> str:
         head.insert(0, f"Title: {doc['title']}")
     if doc["via"] != "http":
         head.append(f"Fetched via: {doc['via']}")
+    if status in (404, 410):
+        host = urlparse(url).hostname or ""
+        _not_found[host] = _not_found.get(host, 0) + 1
+        if _not_found[host] >= 2:
+            root = f"{urlparse(url).scheme}://{host}/"
+            return "\n".join(head + [
+                f"Error: HTTP {status}. This is not-found #{_not_found[host]} on {host}: STOP guessing "
+                f"URLs on this site. Fetch an index page (e.g. {root}) and pick a real link from its "
+                "'Links on this page' list, or use web_search to find the exact URL."])
     if status >= 400:
         hint = _hint(status)
         preview = text[:500]
@@ -298,6 +357,9 @@ def fetch(url: str, offset: int = 0, max_chars: int = DEFAULT_CHARS) -> str:
     if end < len(text):
         out += (f"\n\n[... {len(text) - end} more characters. Call web_fetch with offset={end} "
                 "to continue, only if needed.]")
+    if offset == 0 and doc.get("links"):
+        out += "\n\nLinks on this page (follow these instead of guessing URLs):\n" + "\n".join(
+            f"- {t} -> {u}" for t, u in doc["links"])
     return out
 
 
