@@ -60,6 +60,16 @@
 {%- set enable_thinking = enable_thinking if enable_thinking is defined else True %}
 {%- set medium_effort = medium_effort if medium_effort is defined else False %}
 {%- set truncate_history_thinking = truncate_history_thinking if truncate_history_thinking is defined else True %}
+{#- ai-at-home: map the OpenAI-style reasoning_effort (request field, or llama-server --reasoning-effort)
+    onto this model's modes: minimal = thinking off, low/medium = medium_effort, high/xhigh/max = full -#}
+{%- set reasoning_effort = reasoning_effort if reasoning_effort is defined else '' %}
+{%- if reasoning_effort in ['none', 'minimal'] %}
+    {%- set enable_thinking = False %}
+{%- elif reasoning_effort in ['low', 'medium'] %}
+    {%- set medium_effort = True %}
+{%- elif reasoning_effort in ['high', 'xhigh', 'max'] %}
+    {%- set medium_effort = False %}
+{%- endif %}
 {%- set ns = namespace(last_user_idx = -1) %}
 {%- set loop_messages = messages %}
 {%- for m in loop_messages %}

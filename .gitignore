@@ -12,3 +12,7 @@ mcp/playwright/workspace/
 
 # Secrets (searxng/config/settings.example.yml is the template)
 searxng/config/settings.yml
+
+# Benchmark server logs
+bench/logs/
+docs/*.pdf

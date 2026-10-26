@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
 # Nemotron 3.5 Bolt 74B-A9B (NVIDIA 24GB IQ2 build) on RTX 4070 Ti SUPER 16GB + 32GB RAM.
 # Shared weights, attention/Mamba layers and KV cache live on the GPU; the routed
-# experts of the first NCMOE blocks live in system RAM (--n-cpu-moe).
+# experts live in system RAM (--n-cpu-moe), and an LRU cache on the GPU holds the most
+# used ones (--moe-cache-mib). See docs/llama-cpp-tuning.md and bench/ for measurements.
 #
 # Env overrides:
-#   NCMOE=64   blocks whose experts go to RAM (lower = faster gen, more VRAM)
+#   NCMOE=88   blocks whose experts go to RAM (88 = all; the GPU expert cache replaces fixed layers)
+#   MOE_CACHE  GPU expert cache in MiB (default 5000 with the drafter, 8000 without; 0 = off,
+#              then use NCMOE=64). More than ~5000 with the drafter runs out of VRAM on long prompts
+#   LOAD_MODE=none  read RAM experts into process memory instead of mmap (faster prefill,
+#              can't be evicted from the page cache); "auto" = old mmap behaviour
+#   THREADS=8  CPU threads (= physical cores; 6-7 is slower, 16 is no faster)
+#   EFFORT=medium  default thinking for requests that don't set reasoning_effort (web UI chat):
+#              minimal = off, low/medium = the model's medium effort, high = full thinking.
+#              jcode sends its own (/effort, alt+left/right); see templates/nemotron-bolt.jinja
 #   CTX=131072 context length
 #   UBATCH=2048 prompt batch (2048 ≈ 2x faster prompt processing than 512, needs ~1GB more VRAM)
 #   SPEC=1     DFlash speculative decoding with the LiLiCorr drafter (0 to disable)
@@ -17,9 +26,12 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 D=models/nemotron-bolt
-NCMOE=${NCMOE:-64}
+NCMOE=${NCMOE:-88}
 CTX=${CTX:-131072}
 SPEC=${SPEC:-1}
+if [[ $SPEC == 1 ]]; then MOE_CACHE=${MOE_CACHE:-5000}; else MOE_CACHE=${MOE_CACHE:-8000}; fi
+LOAD_MODE=${LOAD_MODE:-none}
+THREADS=${THREADS:-8}
 VISION=${VISION:-0}
 BROWSER=${BROWSER:-1}
 SEARCH=${SEARCH:-1}
@@ -29,13 +41,15 @@ HOST=${HOST:-0.0.0.0}
 args=(
   --model "$D/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf"
   --ctx-size "$CTX" --parallel 1
-  -ngl 999 --n-cpu-moe "$NCMOE" -t 8
+  -ngl 999 --n-cpu-moe "$NCMOE" --moe-cache-mib "$MOE_CACHE" -t "$THREADS"
+  --load-mode "$LOAD_MODE"
   --batch-size "${BATCH:-2048}" --ubatch-size "${UBATCH:-2048}"
   --cache-type-k q8_0 --cache-type-v q8_0
   --flash-attn on --jinja
   --chat-template-file templates/nemotron-bolt.jinja   # model template + today's date
   --alias nemotron-bolt
   --temp 1.0 --top-p 0.95
+  --reasoning-effort "${EFFORT:-medium}"
   --host "$HOST" --port "$PORT"
 )
 if [[ $SPEC == 1 ]]; then
@@ -62,7 +76,10 @@ trap cleanup EXIT
 
 # Run the server as a child so Ctrl+C / kill of this script also stops it,
 # and stopping the server (e.g. pkill -x llama-server) also stops SearXNG.
-./llama.cpp/build/bin/llama-server "${args[@]}" "$@" &
+# setsid: Ctrl+C reaches only this script, which forwards one TERM. Without it the server
+# got SIGINT from the terminal plus TERM from the trap, took that as "second interrupt",
+# exited from inside its signal handler and could crash and hang while holding the VRAM.
+setsid ./llama.cpp/build/bin/llama-server "${args[@]}" "$@" &
 LLAMA_PID=$!
 trap 'kill -TERM "$LLAMA_PID" 2>/dev/null' INT TERM
 wait "$LLAMA_PID"; status=$?

@@ -11,8 +11,8 @@ phone, and web search/browse tools.
 ./mdns-alias.sh        # optional: publish llm.local for phones on the same Wi-Fi
 ```
 
-Tuning knobs are documented at the top of `run-bolt.sh` (`NCMOE`, `CTX`, `UBATCH`, `SPEC`,
-`BROWSER`, `SEARCH`, ...).
+Tuning knobs are documented at the top of `run-bolt.sh` (`NCMOE`, `MOE_CACHE`, `LOAD_MODE`, `CTX`,
+`UBATCH`, `SPEC`, `BROWSER`, `SEARCH`, ...); measurements in `docs/llama-cpp-tuning.md`.
 
 ## Layout
 
@@ -25,6 +25,9 @@ Tuning knobs are documented at the top of `run-bolt.sh` (`NCMOE`, `CTX`, `UBATCH
 | `mcp/web/render.mjs` | Headless Chromium fallback for `web_fetch` |
 | `mcp/mcp-filter.py` | Allowlist proxy for Playwright MCP (`browser_*` tools; blocks unsafe ones) |
 | `searxng/run.sh` | Native SearXNG (no Docker) |
+| `docs/llama-cpp-tuning.md` | Measured tuning results (expert cache, threads, drafter, thinking modes) |
+| `bench/speed.py`, `bench/configs.txt` | Speed benchmark: runs `run-bolt.sh` configs on :8091, results in `bench/results.jsonl` |
+| `bench/reasoning.py` | Thinking on / medium / off accuracy and token cost against a running server |
 
 ## Not in git (recreate)
 
