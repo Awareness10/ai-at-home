@@ -28,6 +28,8 @@ Tuning knobs are documented at the top of `run-bolt.sh` (`NCMOE`, `MOE_CACHE`, `
 | `docs/llama-cpp-tuning.md` | Measured tuning results (expert cache, threads, drafter, thinking modes) |
 | `bench/speed.py`, `bench/configs.txt` | Speed benchmark: runs `run-bolt.sh` configs on :8091, results in `bench/results.jsonl` |
 | `bench/reasoning.py` | Thinking on / medium / off accuracy and token cost against a running server |
+| `bench/agent.py`, `bench/agent-variants.txt`, `bench/agent-tasks/` | Agent benchmark: small coding tasks run through jcode, scored on pass/time/steps |
+| `docs/future-benchmarking.md` | Open questions and how to resume the benchmarks |
 
 ## Not in git (recreate)
 

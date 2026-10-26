@@ -18,9 +18,8 @@ What changed in `run-bolt.sh` (the old setup is `NCMOE=64 MOE_CACHE=0 LOAD_MODE=
 1. **GPU expert cache** (`--n-cpu-moe 88 --moe-cache-mib 5000`). All routed experts live in RAM;
    the 5 GB the GPU used for fixed expert layers is now an LRU cache of the most used experts.
    This is the whole speed-up.
-2. **`--load-mode none`** instead of mmap. llama.cpp warns about mmap + CPU tensor overrides.
-   Gives ~10% faster prompt processing in isolation, and the RAM experts become process memory
-   that can't be dropped from the page cache and re-read from disk.
+2. **Memory limits** (corrected 2026-10-26 after two out-of-memory kills, see below):
+   mmap loading stays (`LOAD_MODE=auto`) and the prompt cache is capped at 4 GB (`CACHE_RAM=4096`).
 3. **Ctrl+C fix**: llama-server runs under `setsid`. Before, Ctrl+C reached both the script and
    the server; the script's trap then sent a second signal, the server logged "Received second
    interrupt, terminating immediately" and sometimes crashed and hung holding ~15 GB of VRAM
@@ -42,7 +41,23 @@ help. Moving expert math to the GPU does: with the cache, a hit runs on the GPU 
 are copied over PCIe.
 
 The "21.7 GB free" in btop was mostly the 22 GB model file in the page cache (mmap), which Linux
-can drop at any time. With `--load-mode none`, the ~16 GB of RAM experts are counted as used.
+can drop at any time. That's also what makes mmap safe on 32 GB: under memory pressure Linux drops
+expert pages and re-reads them from disk later (slower) instead of the system running out of memory.
+
+### Out-of-memory kills (2026-10-26)
+
+`--load-mode none` (copy the RAM experts into process memory, ~10% faster prefill in one of two
+measurements) plus llama.cpp's default 8 GB prompt cache ran the machine out of RAM during the agent
+benchmark: `systemd-oomd` killed the kitty terminal scope (108 processes, incl. Claude Code and the
+server) at 22:15 and the server at 22:30 (unit peak 26.5 GB + 10.8 GB swap). Why:
+
+- With `none`, ~16 GB of experts are anonymous memory; the only way to free it is swap, and swap
+  here is zram (compressed RAM), so pressure stays high and oomd kills the unit.
+- The prompt cache saves each conversation's state for reuse. Here one state measured ~2.4 GB (most likely mostly
+  Mamba checkpoints), so 8 GB = three of them. Every agent-benchmark run is a new conversation.
+
+Fix: back to mmap and `--cache-ram 4096`. If memory is tight again: `CACHE_RAM=0` disables the
+cross-conversation cache (the current conversation still reuses its own cache on the GPU).
 
 ## All measurements
 
@@ -52,7 +67,7 @@ seed 7, drafter on unless noted). "accept" = draft tokens accepted.
 | Config | Prefill t/s | Code t/s (accept) | Prose t/s (accept) | VRAM after load |
 |---|---|---|---|---|
 | Old: `NCMOE=64`, mmap, 8 threads | 1276 | 62.6 (0.78) | 43.4 (0.44) | 15.1 GB |
-| + `--load-mode none` | 1406 | 61.9 | 43.1 | 15.1 GB |
+| + `--load-mode none` (reverted: OOM risk) | 1406 | 61.9 | 43.1 | 15.1 GB |
 | + 7 threads | 1433 | 57.7 | 39.9 | 15.1 GB |
 | + 6 threads | 1428 | 52.4 | 36.3 | 15.1 GB |
 | `NCMOE=80` + 3000 MiB cache | 1366 | 89.6 (0.82) | 64.0 (0.47) | 15.1 GB |

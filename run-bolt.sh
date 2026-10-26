@@ -8,8 +8,13 @@
 #   NCMOE=88   blocks whose experts go to RAM (88 = all; the GPU expert cache replaces fixed layers)
 #   MOE_CACHE  GPU expert cache in MiB (default 5000 with the drafter, 8000 without; 0 = off,
 #              then use NCMOE=64). More than ~5000 with the drafter runs out of VRAM on long prompts
-#   LOAD_MODE=none  read RAM experts into process memory instead of mmap (faster prefill,
-#              can't be evicted from the page cache); "auto" = old mmap behaviour
+#   LOAD_MODE=auto  mmap the model. "none" copies the ~16 GB of RAM experts into process memory:
+#              maybe ~10% faster prefill, but Linux can no longer drop those pages under memory
+#              pressure (zram swap barely helps), and systemd-oomd killed the server and the whole
+#              terminal on 2026-10-26. Keep auto on 32 GB RAM.
+#   CACHE_RAM=4096  MiB of RAM for saved conversation states (llama.cpp default 8192). One state is
+#              ~2.4 GB here (KV + Mamba checkpoints), so 4096 keeps about one other conversation
+#              (e.g. phone chat while jcode runs); 8192 + 16 GB of experts ran out of RAM
 #   THREADS=8  CPU threads (= physical cores; 6-7 is slower, 16 is no faster)
 #   EFFORT=medium  default thinking for requests that don't set reasoning_effort (web UI chat):
 #              minimal = off, low/medium = the model's medium effort, high = full thinking.
@@ -30,7 +35,8 @@ NCMOE=${NCMOE:-88}
 CTX=${CTX:-131072}
 SPEC=${SPEC:-1}
 if [[ $SPEC == 1 ]]; then MOE_CACHE=${MOE_CACHE:-5000}; else MOE_CACHE=${MOE_CACHE:-8000}; fi
-LOAD_MODE=${LOAD_MODE:-none}
+LOAD_MODE=${LOAD_MODE:-auto}
+CACHE_RAM=${CACHE_RAM:-4096}
 THREADS=${THREADS:-8}
 VISION=${VISION:-0}
 BROWSER=${BROWSER:-1}
@@ -42,7 +48,7 @@ args=(
   --model "$D/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf"
   --ctx-size "$CTX" --parallel 1
   -ngl 999 --n-cpu-moe "$NCMOE" --moe-cache-mib "$MOE_CACHE" -t "$THREADS"
-  --load-mode "$LOAD_MODE"
+  --load-mode "$LOAD_MODE" --cache-ram "$CACHE_RAM"
   --batch-size "${BATCH:-2048}" --ubatch-size "${UBATCH:-2048}"
   --cache-type-k q8_0 --cache-type-v q8_0
   --flash-attn on --jinja
