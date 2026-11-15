@@ -8,7 +8,7 @@
 # Env overrides:
 #   MODEL=stock  stock = unsloth UD-Q4_K_XL; heretic = llmfan46 uncensored-heretic Native-MTP-Preserved
 #              Q4_K_M (10/100 refusals vs 83, KL 0.0015; keeps the MTP head)
-#   NCMOE      blocks (of 40) whose experts stay in RAM; the rest of the experts live on the GPU
+#   NCMOE      blocks (of 40) whose experts stay in RAM; the rest live on the GPU (default 26 stock, 25 heretic)
 #   MOE_CACHE  GPU expert cache in MiB for the RAM experts (0 = off)
 #   CTX=131072 context length (native 262144; KV is small: 10 of 40 layers have attention)
 #   SPEC=1     MTP speculative decoding (0 to disable); DRAFT_N max draft tokens per step
@@ -22,11 +22,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 D=models/qwen3.6-35b-a3b
 case ${MODEL:-stock} in
-  stock)   GGUF=Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf ;;
-  heretic) GGUF=Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-Q4_K_M.gguf ;;
+  stock)   GGUF=Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf; NCMOE=${NCMOE:-26} ;;   # 20 OOMs
+  heretic) GGUF=Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-Q4_K_M.gguf; NCMOE=${NCMOE:-25} ;;  # smaller file
   *) echo "MODEL must be stock or heretic" >&2; exit 2 ;;
 esac
-NCMOE=${NCMOE:-26}
 MOE_CACHE=${MOE_CACHE:-0}
 CTX=${CTX:-131072}
 SPEC=${SPEC:-1}
