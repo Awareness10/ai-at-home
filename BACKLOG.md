@@ -16,4 +16,3 @@ Things we want to do. Open benchmarking questions for Nemotron Bolt are in `docs
   request queued behind a long generation gets no headers until its turn (`--parallel 1`).
 - **froggeric Qwen chat template**: try it only if the model repeats the same failing tool call or stops
   mid-task; the official template works for us now.
-- **Merge `feature/qwen-opencode` into `main`.**
