@@ -5,6 +5,7 @@
     bench/speed.py current cache88   # only these configs
     bench/speed.py --quick current   # 1 repetition, shorter prompt (~1 min per config)
     bench/speed.py --report          # table of the latest result for each config
+    bench/speed.py --model qwen ...  # run-qwen.sh with bench/configs-qwen.txt, results-qwen.jsonl
 
 Each config starts `run-bolt.sh` on port 8091 (no SearXNG, no MCP tools) with the
 config's env knobs and extra flags, so what gets measured is exactly what you run.
@@ -32,10 +33,18 @@ URL = f"http://127.0.0.1:{PORT}"
 CORPUS = os.path.join(ROOT, "llama.cpp", "tools", "server", "README.md")
 
 
+# --model picks the launcher, its config list and its results file
+MODELS = {
+    "bolt": ("run-bolt.sh", "configs.txt", "results.jsonl"),
+    "qwen": ("run-qwen.sh", "configs-qwen.txt", "results-qwen.jsonl"),
+}
+LAUNCHER, CONFIGS, RESULTS = MODELS["bolt"]
+
+
 def load_configs():
     """configs.txt lines: `name  KEY=value ... --flag value ...` (# comments allowed)."""
     configs = {}
-    with open(os.path.join(HERE, "configs.txt")) as f:
+    with open(os.path.join(HERE, CONFIGS)) as f:
         for line in f:
             line = line.split("#", 1)[0].strip()
             if not line:
@@ -92,13 +101,13 @@ def gpu_busy():
 
 
 def run_config(name, env, args, quick):
-    log_path = os.path.join(HERE, "logs", f"{name}.log")
+    log_path = os.path.join(HERE, "logs", f"{LAUNCHER[4:-3]}-{name}.log")
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     full_env = {**os.environ, "SEARCH": "0", "BROWSER": "0", "HOST": "127.0.0.1", "PORT": str(PORT), **env}
     vram = VramPeak()
     t0 = time.time()
     with open(log_path, "w") as log:
-        p = subprocess.Popen([os.path.join(ROOT, "run-bolt.sh"), "--no-webui", *args], cwd=ROOT, env=full_env,
+        p = subprocess.Popen([os.path.join(ROOT, LAUNCHER), "--no-webui", *args], cwd=ROOT, env=full_env,
                              stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     result = {"name": name, "env": env, "args": args, "quick": quick}
     try:
@@ -175,8 +184,11 @@ def main():
     ap.add_argument("configs", nargs="*", help="config names from bench/configs.txt (default: all)")
     ap.add_argument("--quick", action="store_true", help="1 repetition and a 4K prompt")
     ap.add_argument("--report", action="store_true", help="show the latest saved result per config and exit")
+    ap.add_argument("--model", choices=MODELS, default="bolt", help="launcher/configs/results set (default: bolt)")
     a = ap.parse_args()
-    results_path = os.path.join(HERE, "results.jsonl")
+    global LAUNCHER, CONFIGS, RESULTS
+    LAUNCHER, CONFIGS, RESULTS = MODELS[a.model]
+    results_path = os.path.join(HERE, RESULTS)
 
     if a.report:
         latest = {}
@@ -190,7 +202,7 @@ def main():
     configs = load_configs()
     unknown = [n for n in a.configs if n not in configs]
     if unknown:
-        sys.exit(f"unknown config(s): {', '.join(unknown)}; see bench/configs.txt")
+        sys.exit(f"unknown config(s): {', '.join(unknown)}; see bench/{CONFIGS}")
     if gpu_busy():
         sys.exit("llama-server is already running (it needs the GPU). Stop it first: pkill -x llama-server")
 

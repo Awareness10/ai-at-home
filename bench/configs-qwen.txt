@@ -1,0 +1,24 @@
+# Configs for `bench/speed.py --model qwen` (run-qwen.sh knobs; same format as configs.txt).
+# 40 blocks, ~0.47 GB of experts each at UD-Q4_K_XL.
+
+default                                        # whatever run-qwen.sh does now
+
+# Fixed expert split
+ncmoe-24         NCMOE=24
+ncmoe-20         NCMOE=20
+ncmoe-17         NCMOE=17
+ncmoe-14         NCMOE=14
+
+# All experts in RAM + GPU LRU cache instead of fixed layers
+cache-8000       NCMOE=40 MOE_CACHE=8000
+cache-9500       NCMOE=40 MOE_CACHE=9500
+
+# MTP
+nospec           SPEC=0
+draft-1          DRAFT_N=1
+draft-3          DRAFT_N=3
+
+# Threads / batch
+threads-6        THREADS=6
+ubatch-512       UBATCH=512 BATCH=512
+ubatch-4096      UBATCH=4096 BATCH=4096

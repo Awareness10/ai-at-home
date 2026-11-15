@@ -8,6 +8,7 @@ phone, and web search/browse tools.
 
 ```sh
 ./run-bolt.sh          # llama-server on :8080 (web UI + OpenAI API) and SearXNG on 127.0.0.1:8888
+./run-qwen.sh          # alternative: Qwen3.6-35B-A3B (MTP speculative decoding), for opencode
 ./mdns-alias.sh        # optional: publish llm.local for phones on the same Wi-Fi
 ```
 
@@ -19,6 +20,8 @@ Tuning knobs are documented at the top of `run-bolt.sh` (`NCMOE`, `MOE_CACHE`, `
 | Path | What |
 |---|---|
 | `run-bolt.sh` | Starts llama-server (expert offload, DFlash drafter, MCP tools) and SearXNG |
+| `run-qwen.sh` | Qwen3.6-35B-A3B UD-Q4_K_XL (`unsloth/Qwen3.6-35B-A3B-MTP-GGUF`): NCMOE=26, MTP drafts, thinking kept across turns. ~90 t/s code / ~78 prose, 13 GB VRAM. `MODEL=heretic` = uncensored llmfan46 build (MTP kept) |
+| `opencode/opencode.json` | opencode config (symlinked from `~/.config/opencode/`): local llama.cpp provider, Qwen sampling, reasoning replayed via `interleaved`, web tools via MCP |
 | `templates/nemotron-bolt.jinja` | The model's chat template plus today's date in the system prompt (rendered per request with `strftime_now`); `nemotron-bolt.orig.jinja` is the unmodified original |
 | `mcp/mcp.json` | MCP servers llama-server exposes as tools |
 | `mcp/web/web_tools.py` | `web_search` (SearXNG, DuckDuckGo Lite fallback; reads the top 2 results and attaches the best-matching passages) and `web_fetch` (page → markdown) |
@@ -35,6 +38,7 @@ Tuning knobs are documented at the top of `run-bolt.sh` (`NCMOE`, `MOE_CACHE`, `
 
 | Path | How |
 |---|---|
+| `models/qwen3.6-35b-a3b/` | `hf download unsloth/Qwen3.6-35B-A3B-MTP-GGUF Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf --local-dir models/qwen3.6-35b-a3b`; for `MODEL=heretic`: `hf download llmfan46/Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-GGUF Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-Q4_K_M.gguf --local-dir models/qwen3.6-35b-a3b` |
 | `models/nemotron-bolt/` | `hf download nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF` (+ `-LiLiCorr-GGUF` drafter) |
 | `llama.cpp/` | `git clone https://github.com/ggml-org/llama.cpp` (tested at `a55c16e`), `cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89 && cmake --build build -j` |
 | `searxng/src/` | `git clone https://github.com/searxng/searxng searxng/src` (tested at `ef0ec03`) |
