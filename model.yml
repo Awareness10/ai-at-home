@@ -37,3 +37,7 @@ models:
         url: "https://huggingface.co/ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF/resolve/d562806dbafae37109975e970aae91b43e73b440/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf"
         sha256: "58fd826723939933dc86f45b7fe04545cbc2de1c70f6fe2cdd3858c87a98c12f"
         size: 12120016960
+      - name: RVN-Qwen3.8-27B-Heretic-GSQ-RCO-IQ3_S-mtp.gguf   # MODEL=q38h (uncensored, with MTP head)
+        url: "https://huggingface.co/0bserverx/Qwen3.8-27B-Heretic-GSQ-RCO-GGUF/resolve/1b65f1eb296b08113e89b43d8ab634c6b555bf98/RVN-Qwen3.8-27B-Heretic-GSQ-RCO-IQ3_S-mtp.gguf"
+        sha256: "a4adabb80876639edf19db8f9f8197492fa5c26e82ee1fdb6f7dd2136d7c70c1"
+        size: 12246459840

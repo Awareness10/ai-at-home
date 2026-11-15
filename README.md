@@ -20,7 +20,8 @@ Tuning knobs are documented at the top of `run-bolt.sh` (`NCMOE`, `MOE_CACHE`, `
 | Path | What |
 |---|---|
 | `run-bolt.sh` | Starts llama-server (expert offload, DFlash drafter, MCP tools) and SearXNG |
-| `run-qwen.sh` | Qwen3.6-35B-A3B UD-Q4_K_XL (`unsloth/Qwen3.6-35B-A3B-MTP-GGUF`): NCMOE=26, MTP drafts, thinking kept across turns. ~90 t/s code / ~78 prose, 13 GB VRAM. `MODEL=heretic` = uncensored llmfan46 build (MTP kept, NCMOE=25): ~96 / ~79 t/s. `MODEL=q38` = Qwen3.8-27B dense (ISTA GSQ IQ3_S + MTP, all on GPU, 48K ctx): ~78 / ~56 t/s, 15.8 GB peak |
+| `status.sh` | Which model llama-server is running (file, served name, context, MTP, VRAM) |
+| `run-qwen.sh` | Qwen3.6-35B-A3B UD-Q4_K_XL (`unsloth/Qwen3.6-35B-A3B-MTP-GGUF`): NCMOE=26, MTP drafts, thinking kept across turns. ~90 t/s code / ~78 prose, 13 GB VRAM. `MODEL=heretic` = uncensored llmfan46 build (MTP kept, NCMOE=25): ~96 / ~79 t/s. `MODEL=q38` = Qwen3.8-27B dense (ISTA GSQ IQ3_S + MTP, all on GPU, 48K ctx): ~78 / ~56 t/s, 15.8 GB peak. `MODEL=q38h` = 0bserverx Heretic build of it, same speed |
 | `opencode/opencode.json` | opencode config (symlinked from `~/.config/opencode/`): local llama.cpp provider, Qwen sampling, reasoning replayed via `interleaved`, web tools via MCP |
 | `templates/nemotron-bolt.jinja` | The model's chat template plus today's date in the system prompt (rendered per request with `strftime_now`); `nemotron-bolt.orig.jinja` is the unmodified original |
 | `mcp/mcp.json` | MCP servers llama-server exposes as tools |

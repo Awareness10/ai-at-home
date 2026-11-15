@@ -98,9 +98,10 @@
         "@ROOT@/mcp/web/web_tools.py"
       ],
       "enabled": true,
-      "timeout": 90000
+      "timeout": 90000,
+      "codemode": false
     },
-    "browser": {
+    "playwright": {
       "type": "local",
       "command": [
         "/usr/bin/python3",
@@ -111,7 +112,7 @@
         "--strip-prefix",
         "browser_",
         "--describe",
-        "browser_navigate=Headless browser. Use it to open a page you built directly as file:///absolute/path/index.html (no need to start a web server) and check it: then call browser_console_messages for JavaScript errors and browser_snapshot for the page structure. You cannot see pixels, so check errors and DOM state, not looks.",
+        "browser_navigate=Headless browser. Use it to open a page you built directly as file:///absolute/path/index.html (no need to start a web server) and check it: then call playwright_console_messages for JavaScript errors and playwright_snapshot for the page structure. You cannot see pixels, so check errors and DOM state, not looks.",
         "--",
         "@NODE@",
         "@ROOT@/mcp/playwright/node_modules/@playwright/mcp/cli.js",
@@ -134,10 +135,12 @@
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"
       ],
       "enabled": true,
-      "timeout": 60000
+      "timeout": 60000,
+      "codemode": false
     }
   },
   "tools": {
-    "webfetch": false
+    "webfetch": false,
+    "websearch": false
   }
 }
