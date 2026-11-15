@@ -48,6 +48,15 @@
             "high": {
               "reasoning_budget_tokens": 8192
             }
+          },
+          "attachment": false,
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
           }
         },
         "qwen3.8-27b": {
@@ -85,6 +94,15 @@
             "xhigh": {
               "reasoningEffort": "xhigh"
             }
+          },
+          "attachment": false,
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
           }
         }
       }
