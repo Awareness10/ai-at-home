@@ -17,6 +17,11 @@ scripts work, but the memory settings will need retuning.
 | `MODEL=q38 ./run-qwen.sh` | Qwen3.8-27B, original | ~78 / ~56 tok/s | 48K | |
 | `./run-bolt.sh` | Nemotron 3.5 Bolt 74B-A9B | ~97 / ~68 tok/s | 128K | The first setup; general chat |
 
+`./run-router.sh` serves **all of them** on one port and switches automatically: whichever model a
+request names (picked in opencode or the web UI) gets loaded, replacing the current one. A switch takes
+~10 s, and the first minute after switching between Qwen3.6 and Qwen3.8 is slower while the model's
+data reloads into RAM. Under the router, Qwen3.8 gets 32K context (the router itself needs some VRAM).
+
 All of them start an OpenAI-compatible API and a chat web UI on port **8080**, plus a local
 search engine (SearXNG) and web search/fetch/browser tools the model can use. Only one model
 runs at a time (they all need the whole GPU).
@@ -53,27 +58,30 @@ Tested with llama.cpp `a55c16e` and SearXNG `ef0ec03`. Without the web tools, st
 Start the server as a separate systemd unit, so an out-of-memory kill can't take your terminal with it:
 
 ```sh
-systemd-run --user --unit=ai-qwen --collect -p WorkingDirectory=$PWD ./run-qwen.sh   # add env MODEL=... to switch
+systemd-run --user --unit=ai-qwen --collect -p WorkingDirectory=$PWD ./run-router.sh  # all models, switch on demand
+systemd-run --user --unit=ai-qwen --collect -p WorkingDirectory=$PWD env MODEL=q38h ./run-qwen.sh  # or: one model
 systemctl --user stop ai-qwen      # stop
-./status.sh                        # which model is running, context, VRAM
+./status.sh                        # which model is loaded, context, VRAM
 ```
 
 - **Chat**: open http://localhost:8080. From a phone on the same Wi-Fi, use the PC's IP address,
   or run `./mdns-alias.sh` and open http://llm.local:8080.
-- **Coding agent**: run [`opencode`](https://opencode.ai) in any project. In opencode, pick the model
-  that matches the running server, and switch thinking levels (`off` / `low` / `medium` / `high`)
+- **Coding agent**: run [`opencode`](https://opencode.ai) in any project. Pick a model with `ctrl+p` →
+  model (with the router, the server follows; with a single-model script, pick the one that's running), and switch thinking levels (`off` / `low` / `medium` / `high`)
   with `ctrl+p` → variant. After editing `opencode/opencode.json.in`, run `./setup.sh` and
   `opencode service restart`.
 - **Any OpenAI client**: base URL `http://localhost:8080/v1`, any API key.
 
 Settings (context size, how many experts go to RAM, speculative decoding, thinking defaults,
-sampling) are environment variables, documented at the top of `run-qwen.sh` and `run-bolt.sh`.
+sampling) are environment variables documented at the top of `run-qwen.sh` and `run-bolt.sh`; the
+router reads the same settings from `models.ini`. Change both when retuning a model.
 
 ## Repo layout
 
 | Path | What |
 |---|---|
-| `run-qwen.sh`, `run-bolt.sh` | Start llama-server with the tuned settings (and SearXNG) |
+| `run-router.sh`, `models.ini` | One server for all models, loading whichever a request asks for |
+| `run-qwen.sh`, `run-bolt.sh` | Start llama-server with one model and its tuned settings (and SearXNG) |
 | `status.sh`, `setup.sh` | Show what's running; write the machine-specific configs from the `*.in` templates |
 | `model.yml` | Every model file: pinned download URL, sha256, size |
 | `opencode/` | opencode config template and UI settings |

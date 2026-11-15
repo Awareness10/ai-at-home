@@ -1,7 +1,7 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "llama/qwen3.6-35b-a3b",
-  "small_model": "llama/qwen3.6-35b-a3b",
+  "model": "llama/qwen3.6-heretic",
+  "small_model": "llama/qwen3.6-heretic",
   "provider": {
     "llama": {
       "npm": "@ai-sdk/openai-compatible",
@@ -13,7 +13,53 @@
         "chunkTimeout": 600000
       },
       "models": {
-        "qwen3.6-35b-a3b": {
+        "qwen3.6-heretic": {
+          "name": "Qwen3.6 35B-A3B heretic (local)",
+          "tool_call": true,
+          "reasoning": true,
+          "temperature": true,
+          "interleaved": {
+            "field": "reasoning_content"
+          },
+          "limit": {
+            "context": 131072,
+            "output": 32768
+          },
+          "options": {
+            "temperature": 0.6,
+            "top_p": 0.95,
+            "top_k": 20,
+            "min_p": 0
+          },
+          "variants": {
+            "off": {
+              "chat_template_kwargs": {
+                "enable_thinking": false
+              },
+              "temperature": 0.7,
+              "top_p": 0.8
+            },
+            "low": {
+              "reasoning_budget_tokens": 512
+            },
+            "medium": {
+              "reasoning_budget_tokens": 2048
+            },
+            "high": {
+              "reasoning_budget_tokens": 8192
+            }
+          },
+          "attachment": false,
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          }
+        },
+        "qwen3.6": {
           "name": "Qwen3.6 35B-A3B (local)",
           "tool_call": true,
           "reasoning": true,
@@ -59,8 +105,8 @@
             ]
           }
         },
-        "qwen3.8-27b": {
-          "name": "Qwen3.8 27B (local, MODEL=q38)",
+        "qwen3.8-heretic": {
+          "name": "Qwen3.8 27B heretic (local, 32K)",
           "tool_call": true,
           "reasoning": true,
           "temperature": true,
@@ -68,7 +114,7 @@
             "field": "reasoning_content"
           },
           "limit": {
-            "context": 49152,
+            "context": 32768,
             "output": 32768
           },
           "options": {
@@ -103,6 +149,89 @@
             "output": [
               "text"
             ]
+          }
+        },
+        "qwen3.8": {
+          "name": "Qwen3.8 27B (local, 32K)",
+          "tool_call": true,
+          "reasoning": true,
+          "temperature": true,
+          "interleaved": {
+            "field": "reasoning_content"
+          },
+          "limit": {
+            "context": 32768,
+            "output": 32768
+          },
+          "options": {
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "top_k": 20,
+            "min_p": 0
+          },
+          "variants": {
+            "off": {
+              "chat_template_kwargs": {
+                "enable_thinking": false
+              },
+              "temperature": 0.7,
+              "top_p": 0.8
+            },
+            "low": {
+              "reasoningEffort": "low"
+            },
+            "medium": {
+              "reasoningEffort": "medium"
+            },
+            "xhigh": {
+              "reasoningEffort": "xhigh"
+            }
+          },
+          "attachment": false,
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          }
+        },
+        "nemotron-bolt": {
+          "name": "Nemotron 3.5 Bolt 74B-A9B (local)",
+          "tool_call": true,
+          "reasoning": true,
+          "temperature": true,
+          "interleaved": {
+            "field": "reasoning_content"
+          },
+          "attachment": false,
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 131072,
+            "output": 32768
+          },
+          "options": {
+            "temperature": 1.0,
+            "top_p": 0.95
+          },
+          "variants": {
+            "off": {
+              "reasoningEffort": "minimal"
+            },
+            "medium": {
+              "reasoningEffort": "medium"
+            },
+            "high": {
+              "reasoningEffort": "high"
+            }
           }
         }
       }
