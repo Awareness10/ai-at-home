@@ -36,6 +36,8 @@ Tuning knobs are documented at the top of `run-bolt.sh` (`NCMOE`, `MOE_CACHE`, `
 
 ## Not in git (recreate)
 
+Model download URLs (pinned to a commit) and sha256 sums are in `model.yml`.
+
 | Path | How |
 |---|---|
 | `models/qwen3.6-35b-a3b/` | `hf download unsloth/Qwen3.6-35B-A3B-MTP-GGUF Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf --local-dir models/qwen3.6-35b-a3b`; for `MODEL=heretic`: `hf download llmfan46/Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-GGUF Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-Q4_K_M.gguf --local-dir models/qwen3.6-35b-a3b` |

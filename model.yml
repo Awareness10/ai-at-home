@@ -1,0 +1,31 @@
+# Model files used by run-bolt.sh / run-qwen.sh, in the spirit of conandata.yml.
+# URLs are pinned to the Hugging Face commit that was downloaded; sha256 is the file's LFS hash.
+# Download one with:  curl -L -o <dest> <url>  and check with:  sha256sum <dest>
+models:
+  nemotron-bolt:
+    dest: models/nemotron-bolt
+    files:
+      - name: NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf
+        url: "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF/resolve/e0fecb69cb3e5e4c5e8a056fa2aec98c78e91246/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf"
+        sha256: "91d63363e782c8a3d5f4be42816eba8e0d42dd2530bd07a7d0d2dc440599af75"
+        size: 22018326528
+      - name: NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-LiLiCorr.gguf   # DFlash drafter (SPEC=1)
+        url: "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-LiLiCorr-GGUF/resolve/182d2987939e12f458298b5d5f6ef98912f4ad6c/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-LiLiCorr.gguf"
+        sha256: "080e1ea41c9562a7804dbf30c6fbd4d17e216c6b8ff666f88e6edb1816010194"
+        size: 998242560
+      - name: mmproj-NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf    # vision projector (VISION=1)
+        url: "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF/resolve/e0fecb69cb3e5e4c5e8a056fa2aec98c78e91246/mmproj-NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf"
+        sha256: "0ee891eadc7bf0cae6289b249c74eb1ef420534351f6ef8b64d49f0ca6a926b0"
+        size: 1733692736
+
+  qwen3.6-35b-a3b:
+    dest: models/qwen3.6-35b-a3b
+    files:
+      - name: Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf   # MODEL=stock (default)
+        url: "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+        sha256: "55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1"
+        size: 22853663008
+      - name: Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-Q4_K_M.gguf   # MODEL=heretic
+        url: "https://huggingface.co/llmfan46/Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-GGUF/resolve/fa96dc904fe4dafb415ca707afab30aee2d2e703/Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-Q4_K_M.gguf"
+        sha256: "fc89d92377b27fe0f80eb683a5105d0921234c24f7c1d70ecc2356ddf994d781"
+        size: 21780313248
