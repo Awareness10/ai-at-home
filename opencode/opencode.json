@@ -18,13 +18,36 @@
           "tool_call": true,
           "reasoning": true,
           "temperature": true,
-          "interleaved": { "field": "reasoning_content" },
-          "limit": { "context": 131072, "output": 32768 },
+          "interleaved": {
+            "field": "reasoning_content"
+          },
+          "limit": {
+            "context": 131072,
+            "output": 32768
+          },
           "options": {
             "temperature": 0.6,
             "top_p": 0.95,
             "top_k": 20,
             "min_p": 0
+          },
+          "variants": {
+            "off": {
+              "chat_template_kwargs": {
+                "enable_thinking": false
+              },
+              "temperature": 0.7,
+              "top_p": 0.8
+            },
+            "low": {
+              "reasoning_budget_tokens": 512
+            },
+            "medium": {
+              "reasoning_budget_tokens": 2048
+            },
+            "high": {
+              "reasoning_budget_tokens": 8192
+            }
           }
         }
       }
@@ -39,6 +62,42 @@
       ],
       "enabled": true,
       "timeout": 90000
+    },
+    "browser": {
+      "type": "local",
+      "command": [
+        "/usr/bin/python3",
+        "-I",
+        "@ROOT@/mcp/mcp-filter.py",
+        "--allow",
+        "browser_navigate,browser_navigate_back,browser_snapshot,browser_find,browser_click,browser_type,browser_press_key,browser_fill_form,browser_select_option,browser_hover,browser_wait_for,browser_tabs,browser_handle_dialog,browser_close,browser_console_messages",
+        "--strip-prefix",
+        "browser_",
+        "--describe",
+        "browser_navigate=Headless browser. Use it to open a page you built directly as file:///absolute/path/index.html (no need to start a web server) and check it: then call browser_console_messages for JavaScript errors and browser_snapshot for the page structure. You cannot see pixels, so check errors and DOM state, not looks.",
+        "--",
+        "@NODE@",
+        "@ROOT@/mcp/playwright/node_modules/@playwright/mcp/cli.js",
+        "--browser",
+        "chromium",
+        "--headless",
+        "--allow-unrestricted-file-access",
+        "--image-responses",
+        "omit",
+        "--isolated",
+        "--viewport-size",
+        "1280x900",
+        "--timeout-navigation",
+        "30000",
+        "--output-dir",
+        "@ROOT@/mcp/playwright/workspace",
+        "--output-max-size",
+        "52428800",
+        "--user-agent",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"
+      ],
+      "enabled": true,
+      "timeout": 60000
     }
   },
   "tools": {

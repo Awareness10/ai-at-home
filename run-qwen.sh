@@ -15,6 +15,8 @@
 #   THINK=1    thinking on by default (0 = off); a request can override with
 #              chat_template_kwargs.enable_thinking. Thinking from earlier turns is kept in the
 #              prompt (preserve_thinking), so the client must send reasoning_content back
+#   BUDGET=8192 max thinking tokens per reply when the request doesn't set reasoning_budget_tokens
+#              (opencode variants off/low/medium/high send none/512/2048/8192); -1 = unlimited
 #   TEMP/TOP_P/TOP_K/PRESENCE  sampling defaults; Qwen's "precise coding, thinking" preset.
 #              For general chat Qwen recommends TEMP=1.0 PRESENCE=1.5
 #   LOAD_MODE, CACHE_RAM, THREADS, UBATCH, SEARCH, BROWSER, PORT, HOST: as in run-bolt.sh
@@ -48,6 +50,7 @@ args=(
   --flash-attn on --jinja
   --reasoning "$([[ $THINK == 1 ]] && echo on || echo off)"
   --chat-template-kwargs '{"preserve_thinking":true}'
+  --reasoning-budget "${BUDGET:-8192}"
   --alias qwen3.6-35b-a3b
   --temp "${TEMP:-0.6}" --top-p "${TOP_P:-0.95}" --top-k "${TOP_K:-20}" --min-p 0
   --presence-penalty "${PRESENCE:-0.0}"
