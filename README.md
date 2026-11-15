@@ -34,6 +34,7 @@ Tuning knobs are documented at the top of `run-bolt.sh` (`NCMOE`, `MOE_CACHE`, `
 | `bench/reasoning.py` | Thinking on / medium / off accuracy and token cost against a running server |
 | `bench/agent.py`, `bench/agent-variants.txt`, `bench/agent-tasks/` | Agent benchmark: small coding tasks run through jcode, scored on pass/time/steps |
 | `docs/future-benchmarking.md` | Open questions and how to resume the benchmarks |
+| `BACKLOG.md` | Things we want to do next |
 
 ## Not in git (recreate)
 
