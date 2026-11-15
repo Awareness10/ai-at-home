@@ -6,7 +6,7 @@
 # Meant for opencode (see opencode.json / docs/qwen3.6.md) and the llama.cpp web UI.
 #
 # Env overrides:
-#   MODEL=stock  stock = unsloth UD-Q4_K_XL; heretic = llmfan46 uncensored-heretic Native-MTP-Preserved
+#   MODEL=heretic  (default) stock = unsloth UD-Q4_K_XL; heretic = llmfan46 uncensored-heretic Native-MTP-Preserved
 #              Q4_K_M (10/100 refusals vs 83, KL 0.0015; keeps the MTP head);
 #              q38 = Qwen3.8-27B dense, ISTA GSQ-RCO IQ3_S + MTP (11.3 GB, fully on the GPU, temp 1.0,
 #              served as qwen3.8-27b; EFFORT=medium default, the template's own default is xhigh);
@@ -26,7 +26,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 D=models/qwen3.6-35b-a3b; ALIAS=qwen3.6-35b-a3b; extra=()
-case ${MODEL:-stock} in
+case ${MODEL:=heretic} in
   q38|q38h) D=models/qwen3.8-27b; ALIAS=qwen3.8-27b; GGUF=Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
            [[ $MODEL == q38h ]] && GGUF=RVN-Qwen3.8-27B-Heretic-GSQ-RCO-IQ3_S-mtp.gguf
            NCMOE=0; TEMP=${TEMP:-1.0}; CTX=${CTX:-49152}; UBATCH=${UBATCH:-512};  # 64K / ub 2048 OOM; 48K peaks 15.8 GB
