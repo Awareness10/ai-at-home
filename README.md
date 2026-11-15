@@ -1,53 +1,99 @@
 # ai-at-home
 
-Local LLM on an RTX 4070 Ti SUPER (16 GB) + 32 GB RAM: NVIDIA Nemotron 3.5 Bolt 74B-A9B
-(24GB IQ2 GGUF) on llama.cpp, with MoE expert offloading to RAM, a web UI reachable from the
-phone, and web search/browse tools.
+Run large open-weight LLMs on one consumer PC and use them for chat (from a phone, too) and for
+coding agents. The models are bigger than the GPU's memory, so most of each model sits in system RAM
+and llama.cpp keeps the parts that matter most on the GPU (MoE expert offloading).
 
-## Run
+Built for an RTX 4070 Ti SUPER (16 GB) + Ryzen 7 7700X + 32 GB RAM on Linux. On other hardware the
+scripts work, but the memory settings will need retuning.
+
+## Models
+
+| Command | Model | Speed (code / prose) | Context | Notes |
+|---|---|---|---|---|
+| `./run-qwen.sh` | Qwen3.6-35B-A3B, uncensored "heretic" build | ~96 / ~79 tok/s | 128K | **Default for coding.** Fast, long context |
+| `MODEL=stock ./run-qwen.sh` | Qwen3.6-35B-A3B, original | ~90 / ~78 tok/s | 128K | |
+| `MODEL=q38h ./run-qwen.sh` | Qwen3.8-27B, heretic | ~78 / ~58 tok/s | 48K | Newer and dense; good for short, hard tasks. VRAM is nearly full |
+| `MODEL=q38 ./run-qwen.sh` | Qwen3.8-27B, original | ~78 / ~56 tok/s | 48K | |
+| `./run-bolt.sh` | Nemotron 3.5 Bolt 74B-A9B | ~97 / ~68 tok/s | 128K | The first setup; general chat |
+
+All of them start an OpenAI-compatible API and a chat web UI on port **8080**, plus a local
+search engine (SearXNG) and web search/fetch/browser tools the model can use. Only one model
+runs at a time (they all need the whole GPU).
+
+## Setup from scratch
+
+You need an NVIDIA GPU with the CUDA toolkit, [`uv`](https://docs.astral.sh/uv/), Node.js and the
+Hugging Face CLI (`hf`). Downloads total ~12-25 GB per model.
 
 ```sh
-./setup.sh             # once: write mcp/mcp.json and opencode/opencode.json for this machine (run scripts call it if missing)
-./run-bolt.sh          # llama-server on :8080 (web UI + OpenAI API) and SearXNG on 127.0.0.1:8888
-./run-qwen.sh          # alternative: Qwen3.6-35B-A3B (MTP speculative decoding), for opencode
-./mdns-alias.sh        # optional: publish llm.local for phones on the same Wi-Fi
+# 1. llama.cpp with CUDA (CUDA_ARCHITECTURES=89 is the RTX 40 series)
+git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
+cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89 && cmake --build build -j && cd ..
+
+# 2. A model: URLs and sha256 sums for every file are in model.yml. For the default:
+hf download llmfan46/Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-GGUF \
+  Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-Q4_K_M.gguf --local-dir models/qwen3.6-35b-a3b
+
+# 3. Web tools: search engine, page fetcher, headless browser
+git clone https://github.com/searxng/searxng searxng/src
+uv venv --python 3.13 searxng/.venv && uv pip install --python searxng/.venv/bin/python -r searxng/src/requirements.txt
+uv venv --python 3.13 mcp/web/.venv && uv pip install --python mcp/web/.venv/bin/python httpx==0.28.1 trafilatura==2.3.1 pypdf==6.20.0
+(cd mcp/playwright && npm ci && node node_modules/playwright-core/cli.js install chromium)
+
+# 4. Machine-specific config (paths to this folder and to node); also links the opencode config
+./setup.sh
 ```
 
-Tuning knobs are documented at the top of `run-bolt.sh` (`NCMOE`, `MOE_CACHE`, `LOAD_MODE`, `CTX`,
-`UBATCH`, `SPEC`, `BROWSER`, `SEARCH`, ...); measurements in `docs/llama-cpp-tuning.md`.
+Tested with llama.cpp `a55c16e` and SearXNG `ef0ec03`. Without the web tools, start with
+`SEARCH=0 BROWSER=0`.
 
-## Layout
+## Daily use
+
+Start the server as a separate systemd unit, so an out-of-memory kill can't take your terminal with it:
+
+```sh
+systemd-run --user --unit=ai-qwen --collect -p WorkingDirectory=$PWD ./run-qwen.sh   # add env MODEL=... to switch
+systemctl --user stop ai-qwen      # stop
+./status.sh                        # which model is running, context, VRAM
+```
+
+- **Chat**: open http://localhost:8080. From a phone on the same Wi-Fi, use the PC's IP address,
+  or run `./mdns-alias.sh` and open http://llm.local:8080.
+- **Coding agent**: run [`opencode`](https://opencode.ai) in any project. In opencode, pick the model
+  that matches the running server, and switch thinking levels (`off` / `low` / `medium` / `high`)
+  with `ctrl+p` → variant. After editing `opencode/opencode.json.in`, run `./setup.sh` and
+  `opencode service restart`.
+- **Any OpenAI client**: base URL `http://localhost:8080/v1`, any API key.
+
+Settings (context size, how many experts go to RAM, speculative decoding, thinking defaults,
+sampling) are environment variables, documented at the top of `run-qwen.sh` and `run-bolt.sh`.
+
+## Repo layout
 
 | Path | What |
 |---|---|
-| `run-bolt.sh` | Starts llama-server (expert offload, DFlash drafter, MCP tools) and SearXNG |
-| `status.sh` | Which model llama-server is running (file, served name, context, MTP, VRAM) |
-| `run-qwen.sh` | Qwen3.6-35B-A3B UD-Q4_K_XL (`unsloth/Qwen3.6-35B-A3B-MTP-GGUF`): NCMOE=26, MTP drafts, thinking kept across turns. ~90 t/s code / ~78 prose, 13 GB VRAM. `MODEL=heretic` = uncensored llmfan46 build (MTP kept, NCMOE=25): ~96 / ~79 t/s. `MODEL=q38` = Qwen3.8-27B dense (ISTA GSQ IQ3_S + MTP, all on GPU, 48K ctx): ~78 / ~56 t/s, 15.8 GB peak. `MODEL=q38h` = 0bserverx Heretic build of it, same speed |
-| `opencode/opencode.json.in` | Template for opencode/opencode.json (symlinked from `~/.config/opencode/`): local llama.cpp provider, Qwen sampling, reasoning replayed via `interleaved`, web tools via MCP |
-| `templates/nemotron-bolt.jinja` | The model's chat template plus today's date in the system prompt (rendered per request with `strftime_now`); `nemotron-bolt.orig.jinja` is the unmodified original |
-| `setup.sh` | Writes `mcp/mcp.json` and `opencode/opencode.json` from their `.in` templates (this checkout's path, node), links opencode's config |
-| `mcp/mcp.json.in` | MCP servers llama-server exposes as tools |
-| `mcp/web/web_tools.py` | `web_search` (SearXNG, DuckDuckGo Lite fallback; reads the top 2 results and attaches the best-matching passages) and `web_fetch` (page → markdown) |
-| `mcp/web/render.mjs` | Headless Chromium fallback for `web_fetch` |
-| `mcp/mcp-filter.py` | Allowlist proxy for Playwright MCP (`browser_*` tools; blocks unsafe ones) |
-| `searxng/run.sh` | Native SearXNG (no Docker) |
-| `docs/llama-cpp-tuning.md` | Measured tuning results (expert cache, threads, drafter, thinking modes) |
-| `bench/speed.py`, `bench/configs.txt` | Speed benchmark: runs `run-bolt.sh` configs on :8091, results in `bench/results.jsonl` |
-| `bench/reasoning.py` | Thinking on / medium / off accuracy and token cost against a running server |
-| `bench/agent.py`, `bench/agent-variants.txt`, `bench/agent-tasks/` | Agent benchmark: small coding tasks run through jcode, scored on pass/time/steps |
-| `docs/future-benchmarking.md` | Open questions and how to resume the benchmarks |
-| `BACKLOG.md` | Things we want to do next |
+| `run-qwen.sh`, `run-bolt.sh` | Start llama-server with the tuned settings (and SearXNG) |
+| `status.sh`, `setup.sh` | Show what's running; write the machine-specific configs from the `*.in` templates |
+| `model.yml` | Every model file: pinned download URL, sha256, size |
+| `opencode/` | opencode config template and UI settings |
+| `mcp/` | Tools the model can call: `web_search` / `web_fetch` (`mcp/web/`) and a filtered headless browser |
+| `templates/` | Nemotron chat template with today's date added |
+| `bench/` | Speed, thinking-accuracy and agent benchmarks |
+| `docs/` | Tuning measurements and notes |
+| `BACKLOG.md` | What we want to do next |
 
-## Not in git (recreate)
+Not in git: `models/`, `llama.cpp/`, `searxng/src/`, the virtualenvs and the generated configs.
 
-Model download URLs (pinned to a commit) and sha256 sums are in `model.yml`.
+## Working on it
 
-| Path | How |
-|---|---|
-| `models/qwen3.6-35b-a3b/` | `hf download unsloth/Qwen3.6-35B-A3B-MTP-GGUF Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf --local-dir models/qwen3.6-35b-a3b`; for `MODEL=heretic`: `hf download llmfan46/Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-GGUF Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-Q4_K_M.gguf --local-dir models/qwen3.6-35b-a3b` |
-| `models/nemotron-bolt/` | `hf download nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF` (+ `-LiLiCorr-GGUF` drafter) |
-| `llama.cpp/` | `git clone https://github.com/ggml-org/llama.cpp` (tested at `a55c16e`), `cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89 && cmake --build build -j` |
-| `searxng/src/` | `git clone https://github.com/searxng/searxng searxng/src` (tested at `ef0ec03`) |
-| `searxng/.venv/` | `uv venv --python 3.13 searxng/.venv && uv pip install --python searxng/.venv/bin/python -r searxng/src/requirements.txt` |
-| `mcp/web/.venv/` | `uv venv --python 3.13 mcp/web/.venv && uv pip install --python mcp/web/.venv/bin/python httpx==0.28.1 trafilatura==2.3.1 pypdf==6.20.0` |
-| `mcp/playwright/node_modules/` | `cd mcp/playwright && npm ci && node node_modules/playwright-core/cli.js install chromium` |
+- **Next steps** are in `BACKLOG.md`. Next up: test image input (vision) together with speculative decoding.
+- **Measure before changing defaults.** `bench/speed.py --model qwen` (or no flag for Bolt) starts
+  each config in `bench/configs*.txt` on port 8091 and records speed and peak VRAM. Stop the main
+  server first. `docs/llama-cpp-tuning.md` has the measurements behind the current settings.
+- **VRAM is the limit.** Most settings are as high as they go without running out of memory on long
+  prompts; going past ~15.8 GB has frozen the desktop's lock screen before.
+- **RAM matters too.** Keep `LOAD_MODE=auto` (memory-mapped model). Loading the experts into process
+  memory once got the terminal and the server killed by the system's out-of-memory handler.
+- **Keep tool names stable** (`web_search`, `web_fetch`, ...): renaming them breaks chats already
+  open in the web UI.
