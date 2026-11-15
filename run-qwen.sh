@@ -25,6 +25,7 @@
 #   LOAD_MODE, CACHE_RAM, THREADS, UBATCH, SEARCH, BROWSER, PORT, HOST: as in run-bolt.sh
 set -euo pipefail
 cd "$(dirname "$0")"
+[[ -f mcp/mcp.json ]] || ./setup.sh   # machine-specific configs from mcp/mcp.json.in etc.
 D=models/qwen3.6-35b-a3b; ALIAS=qwen3.6-35b-a3b; extra=()
 case ${MODEL:=heretic} in
   q38|q38h) D=models/qwen3.8-27b; ALIAS=qwen3.8-27b; GGUF=Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf

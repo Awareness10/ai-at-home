@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
+import shutil
 import re
 import socket
 import subprocess
@@ -34,7 +36,20 @@ import trafilatura
 
 SEARXNG = "http://127.0.0.1:8888/search"
 RENDER = Path(__file__).with_name("render.mjs")
-NODE = "@NODE@"
+
+
+def _find_node():
+    """$NODE_BIN, else node on PATH, else the newest nvm install (servers often run without nvm's PATH)."""
+    if os.environ.get("NODE_BIN"):
+        return os.environ["NODE_BIN"]
+    if shutil.which("node"):
+        return shutil.which("node")
+    nvm = sorted(Path.home().glob(".config/nvm/versions/node/*/bin/node")) + \
+          sorted(Path.home().glob(".nvm/versions/node/*/bin/node"))
+    return str(nvm[-1]) if nvm else "node"
+
+
+NODE = _find_node()
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/155.0.0.0 Safari/537.36")
 HEADERS = {

@@ -30,6 +30,7 @@
 #   HOST=0.0.0.0 listen address (0.0.0.0 = reachable from LAN, e.g. http://llm.local:8080; 127.0.0.1 = this PC only)
 set -euo pipefail
 cd "$(dirname "$0")"
+[[ -f mcp/mcp.json ]] || ./setup.sh   # machine-specific configs from mcp/mcp.json.in etc.
 D=models/nemotron-bolt
 NCMOE=${NCMOE:-88}
 CTX=${CTX:-131072}

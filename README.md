@@ -7,6 +7,7 @@ phone, and web search/browse tools.
 ## Run
 
 ```sh
+./setup.sh             # once: write mcp/mcp.json and opencode/opencode.json for this machine (run scripts call it if missing)
 ./run-bolt.sh          # llama-server on :8080 (web UI + OpenAI API) and SearXNG on 127.0.0.1:8888
 ./run-qwen.sh          # alternative: Qwen3.6-35B-A3B (MTP speculative decoding), for opencode
 ./mdns-alias.sh        # optional: publish llm.local for phones on the same Wi-Fi
@@ -22,9 +23,10 @@ Tuning knobs are documented at the top of `run-bolt.sh` (`NCMOE`, `MOE_CACHE`, `
 | `run-bolt.sh` | Starts llama-server (expert offload, DFlash drafter, MCP tools) and SearXNG |
 | `status.sh` | Which model llama-server is running (file, served name, context, MTP, VRAM) |
 | `run-qwen.sh` | Qwen3.6-35B-A3B UD-Q4_K_XL (`unsloth/Qwen3.6-35B-A3B-MTP-GGUF`): NCMOE=26, MTP drafts, thinking kept across turns. ~90 t/s code / ~78 prose, 13 GB VRAM. `MODEL=heretic` = uncensored llmfan46 build (MTP kept, NCMOE=25): ~96 / ~79 t/s. `MODEL=q38` = Qwen3.8-27B dense (ISTA GSQ IQ3_S + MTP, all on GPU, 48K ctx): ~78 / ~56 t/s, 15.8 GB peak. `MODEL=q38h` = 0bserverx Heretic build of it, same speed |
-| `opencode/opencode.json` | opencode config (symlinked from `~/.config/opencode/`): local llama.cpp provider, Qwen sampling, reasoning replayed via `interleaved`, web tools via MCP |
+| `opencode/opencode.json.in` | Template for opencode/opencode.json (symlinked from `~/.config/opencode/`): local llama.cpp provider, Qwen sampling, reasoning replayed via `interleaved`, web tools via MCP |
 | `templates/nemotron-bolt.jinja` | The model's chat template plus today's date in the system prompt (rendered per request with `strftime_now`); `nemotron-bolt.orig.jinja` is the unmodified original |
-| `mcp/mcp.json` | MCP servers llama-server exposes as tools |
+| `setup.sh` | Writes `mcp/mcp.json` and `opencode/opencode.json` from their `.in` templates (this checkout's path, node), links opencode's config |
+| `mcp/mcp.json.in` | MCP servers llama-server exposes as tools |
 | `mcp/web/web_tools.py` | `web_search` (SearXNG, DuckDuckGo Lite fallback; reads the top 2 results and attaches the best-matching passages) and `web_fetch` (page → markdown) |
 | `mcp/web/render.mjs` | Headless Chromium fallback for `web_fetch` |
 | `mcp/mcp-filter.py` | Allowlist proxy for Playwright MCP (`browser_*` tools; blocks unsafe ones) |
