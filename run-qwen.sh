@@ -7,7 +7,9 @@
 #
 # Env overrides:
 #   MODEL=stock  stock = unsloth UD-Q4_K_XL; heretic = llmfan46 uncensored-heretic Native-MTP-Preserved
-#              Q4_K_M (10/100 refusals vs 83, KL 0.0015; keeps the MTP head)
+#              Q4_K_M (10/100 refusals vs 83, KL 0.0015; keeps the MTP head);
+#              q38 = Qwen3.8-27B dense, ISTA GSQ-RCO IQ3_S + MTP (11.3 GB, fully on the GPU, temp 1.0,
+#              served as qwen3.8-27b; EFFORT=medium default, the template's own default is xhigh)
 #   NCMOE      blocks (of 40) whose experts stay in RAM; the rest live on the GPU (default 26 stock, 25 heretic)
 #   MOE_CACHE  GPU expert cache in MiB for the RAM experts (0 = off)
 #   CTX=131072 context length (native 262144; KV is small: 10 of 40 layers have attention)
@@ -22,11 +24,14 @@
 #   LOAD_MODE, CACHE_RAM, THREADS, UBATCH, SEARCH, BROWSER, PORT, HOST: as in run-bolt.sh
 set -euo pipefail
 cd "$(dirname "$0")"
-D=models/qwen3.6-35b-a3b
+D=models/qwen3.6-35b-a3b; ALIAS=qwen3.6-35b-a3b; extra=()
 case ${MODEL:-stock} in
+  q38)     D=models/qwen3.8-27b; ALIAS=qwen3.8-27b; GGUF=Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
+           NCMOE=0; TEMP=${TEMP:-1.0}; CTX=${CTX:-49152}; UBATCH=${UBATCH:-512};  # 64K / ub 2048 OOM; 48K peaks 15.8 GB
+           extra=(--reasoning-effort "${EFFORT:-medium}") ;;  # dense: no experts
   stock)   GGUF=Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf; NCMOE=${NCMOE:-26} ;;   # 20 OOMs
   heretic) GGUF=Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-Q4_K_M.gguf; NCMOE=${NCMOE:-25} ;;  # smaller file
-  *) echo "MODEL must be stock or heretic" >&2; exit 2 ;;
+  *) echo "MODEL must be stock, heretic or q38" >&2; exit 2 ;;
 esac
 MOE_CACHE=${MOE_CACHE:-0}
 CTX=${CTX:-131072}
@@ -51,7 +56,7 @@ args=(
   --reasoning "$([[ $THINK == 1 ]] && echo on || echo off)"
   --chat-template-kwargs '{"preserve_thinking":true}'
   --reasoning-budget "${BUDGET:-8192}"
-  --alias qwen3.6-35b-a3b
+  --alias "$ALIAS" "${extra[@]}"
   --temp "${TEMP:-0.6}" --top-p "${TOP_P:-0.95}" --top-k "${TOP_K:-20}" --min-p 0
   --presence-penalty "${PRESENCE:-0.0}"
   --host "$HOST" --port "$PORT"
