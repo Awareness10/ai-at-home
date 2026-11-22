@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Procedural Day/Night World</title>
+<style>
+  html, body { margin: 0; padding: 0; overflow: hidden; background: #000; height: 100%; }
+  #app { width: 100%; height: 100%; }
+  #hud {
+    position: absolute; top: 14px; left: 14px;
+    background: rgba(10,14,28,0.55);
+    color: #f2f6ff;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    padding: 10px 14px;
+    border-radius: 10px;
+    backdrop-filter: blur(6px);
+    border: 1px solid rgba(255,255,255,0.15);
+    user-select: none;
+    pointer-events: none;
+    z-index: 10;
+  }
+  #hud .big { font-size: 18px; font-weight: 700; letter-spacing: 0.5px; }
+  #hud .small { font-size: 12px; opacity: 0.85; margin-top: 4px; }
+  #hud .hint { font-size: 10px; opacity: 0.55; margin-top: 6px; letter-spacing: 0.5px; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="hud">
+  <div class="big" id="hud-time">Time: --:--</div>
+  <div class="small" id="hud-animals">Animals: 0</div>
+  <div class="hint">Drag to orbit &bull; Scroll to zoom</div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ---------- Renderer / Scene / Camera ----------
+const app = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+app.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const skyColor = new THREE.Color(0x7ec8f2);
+scene.background = skyColor;
+scene.fog = new THREE.Fog(skyColor.clone(), 170, 520);
+
+const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 1500);
+camera.position.set(85, 60, 85);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 4, 0);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.maxPolarAngle = Math.PI / 2 - 0.04;
+controls.minDistance = 18;
+controls.maxDistance = 280;
+
+// ---------- Lights ----------
+const sunLight = new THREE.DirectionalLight(0xffffff, 2.0);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.near = 1;
+sunLight.shadow.camera.far = 500;
+sunLight.shadow.camera.left = -150;
+sunLight.shadow.camera.right = 150;
+sunLight.shadow.camera.top = 150;
+sunLight.shadow.camera.bottom = -150;
+sunLight.shadow.bias = -0.0002;
+sunLight.shadow.normalBias = 1.2;
+scene.add(sunLight);
+scene.add(sunLight.target);
+
+const hemi = new THREE.HemisphereLight(0xbfd9ff, 0x5a6b4a, 0.6);
+scene.add(hemi);
+const ambient = new THREE.AmbientLight(0xffffff, 0.15);
+scene.add(ambient);
+
+// ---------- Own noise function (value noise + fBm) ----------
+function hash2(ix, iy) {
+  const s = Math.sin(ix * 127.1 + iy * 311.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+function valueNoise(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf);
+  const v = yf * yf * (3 - 2 * yf);
+  const a = hash2(xi, yi), b = hash2(xi + 1, yi);
+  const c = hash2(xi, yi + 1), d = hash2(xi + 1, yi + 1);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+function fbm(x, y) {
+  let v = 0, amp = 0.5, f = 1.0;
+  for (let i = 0; i < 4; i++) {
+    v += amp * valueNoise(x * f, y * f);
+    amp *= 0.5; f *= 2.13;
+  }
+  return v; // ~0..0.94
+}
+function terrainHeight(x, z) {
+  const d = Math.sqrt(x * x + z * z);
+  const n = fbm(x * 0.02 + 11.7, z * 0.02 + 4.2);
+  let h = (n - 0.36) * 36;
+  h += Math.sin(x * 0.055) * Math.cos(z * 0.05) * 1.4;
+  h -= Math.max(0, d - 58) * 0.16; // island bowl down toward edges
+  return h;
+}
+
+// ---------- Terrain ----------
+const TERRAIN_SIZE = 230, TERRAIN_SEG = 150;
+const groundGeo = new THREE.PlaneGeometry(TERRAIN_SIZE, TERRAIN_SIZE, TERRAIN_SEG, TERRAIN_SEG);
+groundGeo.rotateX(-Math.PI / 2);
+const pos = groundGeo.attributes.position;
+const colors = new Float32Array(pos.count * 3);
+const cSand = new THREE.Color(0xd8c184), cGrass = new THREE.Color(0x54a04c),
+      cForest = new THREE.Color(0x3d7f42), cRock = new THREE.Color(0x8d8172),
+      cSnow = new THREE.Color(0xeef1f4), cDeep = new THREE.Color(0x3f6e52);
+const tmpC = new THREE.Color();
+for (let i = 0; i < pos.count; i++) {
+  const x = pos.getX(i), z = pos.getZ(i);
+  const h = terrainHeight(x, z);
+  pos.setY(i, h);
+  const jitter = (valueNoise(x * 0.5, z * 0.5) - 0.5) * 0.12;
+  if (h < -1.5) tmpC.copy(cDeep);
+  else if (h < 0.8) tmpC.copy(cSand);
+  else if (h < 5.0) tmpC.copy(cGrass);
+  else if (h < 9.0) tmpC.copy(cForest);
+  else if (h < 13.0) tmpC.copy(cRock);
+  else tmpC.copy(cSnow);
+  tmpC.offsetHSL(0, 0, jitter);
+  colors[i * 3] = tmpC.r; colors[i * 3 + 1] = tmpC.g; colors[i * 3 + 2] = tmpC.b;
+}
+groundGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+groundGeo.computeVertexNormals();
+const ground = new THREE.Mesh(groundGeo, new THREE.MeshStandardMaterial({
+  vertexColors: true, roughness: 0.95, metalness: 0.0
+}));
+ground.receiveShadow = true;
+ground.castShadow = true;
+scene.add(ground);
+
+// ---------- Water ----------
+const water = new THREE.Mesh(
+  new THREE.PlaneGeometry(900, 900),
+  new THREE.MeshPhongMaterial({
+    color: 0x2277bb, transparent: true, opacity: 0.72,
+    shininess: 120, specular: 0x9fd4ff
+  })
+);
+water.rotation.x = -Math.PI / 2;
+water.position.y = 0;
+water.receiveShadow = true;
+scene.add(water);
+
+// ---------- Stars ----------
+const STAR_COUNT = 700;
+const starPos = new Float32Array(STAR_COUNT * 3);
+for (let i = 0; i < STAR_COUNT; i++) {
+  const theta = Math.random() * Math.PI * 2;
+  const phi = Math.acos(1 - Math.random() * 0.92); // upper dome
+  const r = 430;
+  starPos[i * 3] = Math.cos(theta) * Math.sin(phi) * r;
+  starPos[i * 3 + 1] = Math.cos(phi) * r + 20;
+  starPos[i * 3 + 2] = Math.sin(theta) * Math.sin(phi) * r;
+}
+const starGeo = new THREE.BufferGeometry();
+starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+const starMat = new THREE.PointsMaterial({
+  color: 0xffffff, size: 2.2, sizeAttenuation: false,
+  transparent: true, opacity: 0, depthWrite: false, fog: false
+});
+const stars = new THREE.Points(starGeo, starMat);
+scene.add(stars);
+
+// ---------- Sun & Moon ----------
+const sun = new THREE.Mesh(
+  new THREE.SphereGeometry(14, 20, 20),
+  new THREE.MeshBasicMaterial({ color: 0xffe27a, fog: false })
+);
+scene.add(sun);
+const moon = new THREE.Mesh(
+  new THREE.SphereGeometry(9, 20, 20),
+  new THREE.MeshBasicMaterial({ color: 0xe8edf6, fog: false })
+);
+scene.add(moon);
+
+// ---------- Trees ----------
+const trunkGeo = new THREE.CylinderGeometry(0.22, 0.36, 1.7, 6);
+const coneGeo1 = new THREE.ConeGeometry(1.6, 2.6, 8);
+const coneGeo2 = new THREE.ConeGeometry(1.1, 2.0, 8);
+const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4a2b, roughness: 1 });
+const leafMat = new THREE.MeshStandardMaterial({ color: 0x2f7a38, roughness: 1 });
+const leafMat2 = new THREE.MeshStandardMaterial({ color: 0x3c8a40, roughness: 1 });
+
+const treesGroup = new THREE.Group();
+scene.add(treesGroup);
+const treeSpots = [];
+let attempts = 0;
+while (treeSpots.length < 38 && attempts < 1200) {
+  attempts++;
+  const a = Math.random() * Math.PI * 2;
+  const r = Math.sqrt(Math.random()) * 88;
+  const x = Math.cos(a) * r, z = Math.sin(a) * r;
+  const h = terrainHeight(x, z);
+  if (h < 1.3) continue;
+  if (treeSpots.some(p => (p.x - x) * (p.x - x) + (p.z - z) * (p.z - z) < 42)) continue;
+  treeSpots.push({ x, z, h });
+}
+for (const s of treeSpots) {
+  const g = new THREE.Group();
+  const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+  trunk.position.y = 0.85;
+  const c1 = new THREE.Mesh(coneGeo1, Math.random() < 0.5 ? leafMat : leafMat2);
+  c1.position.y = 2.5;
+  const c2 = new THREE.Mesh(coneGeo2, leafMat2);
+  c2.position.y = 3.75;
+  for (const m of [trunk, c1, c2]) { m.castShadow = true; g.add(m); }
+  const sc = 0.85 + Math.random() * 0.9;
+  g.scale.setScalar(sc);
+  g.position.set(s.x, s.h - 0.1, s.z);
+  g.rotation.y = Math.random() * Math.PI * 2;
+  treesGroup.add(g);
+}
+
+// ---------- Rocks ----------
+const rockGeo = new THREE.DodecahedronGeometry(1, 0);
+const rockMat = new THREE.MeshStandardMaterial({ color: 0x8a8578, roughness: 0.95, flatShading: true });
+let rocksPlaced = 0; attempts = 0;
+while (rocksPlaced < 9 && attempts < 600) {
+  attempts++;
+  const a = Math.random() * Math.PI * 2;
+  const r = Math.sqrt(Math.random()) * 92;
+  const x = Math.cos(a) * r, z = Math.sin(a) * r;
+  const h = terrainHeight(x, z);
+  if (h < 0.4) continue;
+  const rock = new THREE.Mesh(rockGeo, rockMat);
+  rock.position.set(x, h + 0.15, z);
+  rock.scale.set(0.6 + Math.random() * 1.3, 0.5 + Math.random() * 0.9, 0.6 + Math.random() * 1.3);
+  rock.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+  rock.castShadow = true; rock.receiveShadow = true;
+  scene.add(rock);
+  rocksPlaced++;
+}
+
+// ---------- Animals ----------
+const animalPalette = [0xc98543, 0xd9d2c3, 0x8a6f4d, 0x5d7a4e, 0xb0673f, 0xe0c9a0, 0x74908a, 0xa8543e, 0x6d5a3e, 0xcc8f5a];
+const animals = [];
+const bodyGeo = new THREE.SphereGeometry(0.5, 12, 10);
+const headGeo = new THREE.SphereGeometry(0.32, 10, 8);
+const earGeo = new THREE.ConeGeometry(0.09, 0.34, 5);
+const legGeo = new THREE.CylinderGeometry(0.09, 0.07, 0.62, 6);
+
+function shortestAngle(a, b) { return Math.atan2(Math.sin(b - a), Math.cos(b - a)); }
+
+class Animal {
+  constructor(x, z) {
+    this.pos = new THREE.Vector3(x, 0, z);
+    this.heading = Math.random() * Math.PI * 2;
+    this.targetHeading = this.heading;
+    this.speed = 1.6 + Math.random() * 1.6;
+    this.timer = Math.random() * 3;
+    this.walk = Math.random() * 10;
+    const color = animalPalette[Math.floor(Math.random() * animalPalette.length)];
+    const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.9 });
+    const legMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.7), roughness: 1 });
+
+    this.group = new THREE.Group();
+    const body = new THREE.Mesh(bodyGeo, mat);
+    body.scale.set(0.78, 0.72, 1.35);
+    body.position.y = 0.85;
+    const head = new THREE.Mesh(headGeo, mat);
+    head.position.set(0, 1.18, 0.82);
+    const earL = new THREE.Mesh(earGeo, mat); earL.position.set(0.13, 1.45, 0.72);
+    const earR = new THREE.Mesh(earGeo, mat); earR.position.set(-0.13, 1.45, 0.72);
+    this.legs = [];
+    const legPos = [[0.26, 0.42], [-0.26, 0.42], [0.26, -0.42], [-0.26, -0.42]];
+    for (let i = 0; i < 4; i++) {
+      const leg = new THREE.Mesh(legGeo, legMat);
+      leg.position.set(legPos[i][0], 0.32, legPos[i][1]);
+      this.legs.push(leg);
+      this.group.add(leg);
+    }
+    for (const m of [body, head, earL, earR]) { m.castShadow = true; this.group.add(m); }
+    for (const leg of this.legs) { leg.castShadow = true; }
+    body.castShadow = true;
+    this.group.traverse(o => { if (o.isMesh) o.castShadow = true; });
+    this.group.scale.setScalar(0.85 + Math.random() * 0.4);
+    const y = terrainHeight(x, z);
+    this.group.position.set(x, y, z);
+    scene.add(this.group);
+  }
+  update(dt, others) {
+    this.timer -= dt;
+    if (this.timer <= 0) {
+      this.timer = 2 + Math.random() * 3.5;
+      this.targetHeading = this.heading + (Math.random() - 0.5) * 2.6;
+    }
+    let dx = Math.cos(this.targetHeading), dz = Math.sin(this.targetHeading);
+    // avoid other animals
+    for (const o of others) {
+      if (o === this) continue;
+      const rx = this.pos.x - o.pos.x, rz = this.pos.z - o.pos.z;
+      const d = Math.hypot(rx, rz);
+      if (d < 8 && d > 0.01) {
+        const f = (8 - d) / 8 * 1.6;
+        dx += rx / d * f; dz += rz / d * f;
+      }
+    }
+    // stay on island
+    const dc = Math.hypot(this.pos.x, this.pos.z);
+    if (dc > 58) { dx += -this.pos.x / dc * 1.0; dz += -this.pos.z / dc * 1.0; }
+    if (Math.hypot(dx, dz) > 0.01) this.targetHeading = Math.atan2(dz, dx);
+
+    // water avoidance: probe ahead, pick best nearby direction
+    const probeR = 3.2;
+    const ahead = terrainHeight(this.pos.x + Math.cos(this.targetHeading) * probeR, this.pos.z + Math.sin(this.targetHeading) * probeR);
+    if (ahead < 0.55) {
+      let bestH = -Infinity, bestAng = this.targetHeading;
+      for (const off of [0, -0.8, 0.8, -1.6, 1.6, -2.4, 2.4]) {
+        const a = this.targetHeading + off;
+        const h = terrainHeight(this.pos.x + Math.cos(a) * probeR, this.pos.z + Math.sin(a) * probeR);
+        if (h > bestH) { bestH = h; bestAng = a; }
+      }
+      this.targetHeading = bestAng;
+    }
+
+    const diff = shortestAngle(this.heading, this.targetHeading);
+    const maxTurn = 1.9 * dt;
+    this.heading += THREE.MathUtils.clamp(diff, -maxTurn, maxTurn);
+    this.pos.x += Math.cos(this.heading) * this.speed * dt;
+    this.pos.z += Math.sin(this.heading) * this.speed * dt;
+    this.walk += dt * this.speed * 3.2;
+
+    const y = terrainHeight(this.pos.x, this.pos.z);
+    const bob = Math.abs(Math.sin(this.walk)) * 0.1;
+    this.group.position.set(this.pos.x, y + bob, this.pos.z);
+    this.group.rotation.y = Math.atan2(Math.cos(this.heading), Math.sin(this.heading));
+    for (let i = 0; i < 4; i++) {
+      const phase = (i === 0 || i === 3) ? 0 : Math.PI;
+      this.legs[i].rotation.x = Math.sin(this.walk + phase) * 0.55;
+    }
+  }
+}
+attempts = 0;
+while (animals.length < 9 && attempts < 900) {
+  attempts++;
+  const a = Math.random() * Math.PI * 2;
+  const r = Math.sqrt(Math.random()) * 70;
+  const x = Math.cos(a) * r, z = Math.sin(a) * r;
+  const h = terrainHeight(x, z);
+  if (h < 1.5) continue;
+  if (animals.some(o => (o.pos.x - x) * (o.pos.x - x) + (o.pos.z - z) * (o.pos.z - z) < 130)) continue;
+  animals.push(new Animal(x, z));
+}
+
+// ---------- Day/Night ----------
+const CYCLE = 150; // seconds per full day
+const skyDay = new THREE.Color(0x74c3ef), skyDusk = new THREE.Color(0xff9d5c), skyNight = new THREE.Color(0x0a1026);
+const noonCol = new THREE.Color(0xfff3e0), duskCol = new THREE.Color(0xffa050), moonCol = new THREE.Color(0x7d92c4);
+const hudTime = document.getElementById('hud-time');
+const hudAnimals = document.getElementById('hud-animals');
+hudAnimals.textContent = `Animals: ${animals.length}`;
+
+function updateDayNight(elapsed) {
+  const t = (elapsed / CYCLE) % 1;
+  const theta = (t - 0.25) * Math.PI * 2; // t=0.25 sunrise, 0.5 noon, 0.75 sunset
+  const elev = Math.sin(theta);
+  const day = THREE.MathUtils.smoothstep(elev, -0.02, 0.35);
+
+  // sun & moon positions
+  const sunDir = new THREE.Vector3(Math.cos(theta), Math.sin(theta), 0.28).normalize();
+  sun.position.copy(sunDir).multiplyScalar(430);
+  sun.visible = elev > -0.12;
+  const moonDir = new THREE.Vector3(-Math.cos(theta), -Math.sin(theta), 0.28).normalize();
+  moon.position.copy(moonDir).multiplyScalar(430);
+  moon.visible = elev <= 0.02;
+
+  // key light follows the sun (moonlight at night)
+  const useMoon = elev < 0;
+  const lightDir = useMoon ? moonDir : sunDir;
+  sunLight.position.copy(lightDir).multiplyScalar(160);
+  sunLight.target.position.set(0, 0, 0);
+  if (!useMoon) {
+    sunLight.color.copy(duskCol).lerp(noonCol, day);
+    sunLight.intensity = 0.08 + day * 2.35;
+  } else {
+    sunLight.color.copy(moonCol);
+    sunLight.intensity = 0.28;
+  }
+
+  // sky
+  if (elev >= 0) skyColor.copy(skyDusk).lerp(skyDay, day);
+  else skyColor.copy(skyDusk).lerp(skyNight, THREE.MathUtils.smoothstep(-elev, 0.0, 0.38));
+  scene.fog.color.copy(skyColor);
+
+  // hemisphere + ambient
+  hemi.intensity = 0.16 + day * 0.62;
+  hemi.color.copy(skyColor).lerp(new THREE.Color(0xffffff), 0.35);
+  ambient.intensity = 0.06 + day * 0.14;
+
+  // stars
+  starMat.opacity = THREE.MathUtils.smoothstep(-elev, 0.02, 0.32);
+
+  // time HUD
+  const totalMin = Math.floor(t * 24 * 60);
+  const hh = String(Math.floor(totalMin / 60) % 24).padStart(2, '0');
+  const mm = String(totalMin % 60).padStart(2, '0');
+  hudTime.textContent = `Time: ${hh}:${mm}`;
+}
+
+// ---------- Animate ----------
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const elapsed = clock.elapsedTime;
+
+  for (const a of animals) a.update(dt, animals);
+  water.position.y = Math.sin(elapsed * 0.55) * 0.12;
+  stars.rotation.y = elapsed * 0.004;
+
+  updateDayNight(elapsed);
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>

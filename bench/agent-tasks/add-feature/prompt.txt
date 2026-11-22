@@ -1,4 +1,0 @@
-Add two features to the todo CLI in todo.py:
-1. `python3 todo.py done <id>` marks that item as done. An unknown id prints "no such item: <id>" to stderr and exits with code 1.
-2. `python3 todo.py list --pending` lists only items that are not done.
-Keep the existing output format. test_todo.py describes the expected behaviour; make it pass with `python3 -m unittest -v`.

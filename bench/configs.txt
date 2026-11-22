@@ -1,22 +1,20 @@
-# Configs for bench/speed.py: one per line, `name  KEY=value ...  --extra-flag value ...`
-# KEY=value sets run-bolt.sh env knobs; flags are appended to llama-server's command line
-# (later flags win). An empty line after the name = run-bolt.sh defaults.
+# Configs for bench/speed.py: `name  KEY=value ...  --extra-llama-server-flag ...` (# comments allowed).
+# Knobs are run.sh's env variables. The VRAM peak column shows what still fits on a 16 GB card.
 
-default                                        # whatever run-bolt.sh does now
-old-2026-10-25   NCMOE=64 MOE_CACHE=0 LOAD_MODE=auto   # the setup before the expert cache
-
-# Expert cache sizes (drafter on)
-cache-3000       NCMOE=80 MOE_CACHE=3000       # 4 expert layers fixed on GPU + small cache
-cache-5000       NCMOE=88 MOE_CACHE=5000       # all experts in RAM + 5 GB cache (default)
-cache-5800       NCMOE=88 MOE_CACHE=5800       # expected: OOM on the first long prompt
-
-# Threads
-threads-6        THREADS=6
-threads-16       THREADS=16
-
-# Drafter
-draft-5          --spec-draft-n-max 5
-nodraft-8000     SPEC=0 MOE_CACHE=8000         # no drafter frees ~3 GB for the cache
+default                                # whatever run.sh does now (48K, ubatch 512, drafter)
 
 # Prompt batch
-ubatch-4096      MOE_CACHE=4200 UBATCH=4096 BATCH=4096   # expected: OOM (2.4 GB compute buffer)
+ub1024           UBATCH=1024
+
+# Context with the drafter (56K/512 fits at 15.8 GB; 56K/1024 and 64K/512 OOM)
+ctx56k-ub1024    CTX=57344 UBATCH=1024
+ctx56k           CTX=57344
+ctx64k           CTX=65536
+
+# Without the drafter
+nospec           SPEC=0
+nospec-64k       SPEC=0 CTX=65536
+nospec-64k-ub1024 SPEC=0 CTX=65536 UBATCH=1024
+
+# Draft length
+draft-4          DRAFT_N=4

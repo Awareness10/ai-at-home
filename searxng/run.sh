@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run SearXNG natively (no Docker) on 127.0.0.1:8888 for the AI's web_search tool.
-# Started and stopped by ../run-bolt.sh together with llama-server.
+# Started and stopped by ../run.sh together with llama-server.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/src"
 export SEARXNG_SETTINGS_PATH="$PWD/../config/settings.yml"

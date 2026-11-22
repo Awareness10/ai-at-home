@@ -1,1 +1,0 @@
-The tests in this repo fail. Run them with `python3 -m unittest -v`, find the bugs and fix the code in textstats.py. Do not change the tests.

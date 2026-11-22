@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""Speed benchmark for llama-server configs, launched through the real run-bolt.sh.
+"""Speed benchmark for llama-server configs, launched through the real run.sh.
 
     bench/speed.py                   # every config in bench/configs.txt
-    bench/speed.py current cache88   # only these configs
-    bench/speed.py --quick current   # 1 repetition, shorter prompt (~1 min per config)
+    bench/speed.py default ub512     # only these configs
+    bench/speed.py --quick default   # 1 repetition, shorter prompt (~1 min per config)
     bench/speed.py --report          # table of the latest result for each config
-    bench/speed.py --model qwen ...  # run-qwen.sh with bench/configs-qwen.txt, results-qwen.jsonl
 
-Each config starts `run-bolt.sh` on port 8091 (no SearXNG, no MCP tools) with the
-config's env knobs and extra flags, so what gets measured is exactly what you run.
-The normal server must be stopped first, because both need the GPU.
+Each config starts `run.sh` on port 8091 (no SearXNG, no MCP tools) with the config's
+env knobs and extra flags, so what gets measured is exactly what you run. The normal
+server must be stopped first, because both need the GPU. Close browser tabs with WebGL
+pages too: they hold VRAM and GPU time and skew the numbers.
 
 Measured per config:
   prefill    ~16K-token prompt with a random first line, so the prompt cache never hits
              (similar to jcode's first request with its 18K-token system prompt)
   followup   the same prompt plus ~1.5K new tokens: only the new part is processed, like
              a tool result arriving in an agent loop
-  code/prose 500 generated tokens each, thinking off, fixed seed; with the drafter on,
+  code/prose 500 generated tokens each, reasoning_effort none, fixed seed; with the drafter on,
              code is drafted well and prose poorly, so both are shown
   VRAM peak  sampled every 0.5 s during the whole run (not just after load), so a
              config that only fits until the first long prompt shows up as OOM
@@ -33,12 +33,7 @@ URL = f"http://127.0.0.1:{PORT}"
 CORPUS = os.path.join(ROOT, "llama.cpp", "tools", "server", "README.md")
 
 
-# --model picks the launcher, its config list and its results file
-MODELS = {
-    "bolt": ("run-bolt.sh", "configs.txt", "results.jsonl"),
-    "qwen": ("run-qwen.sh", "configs-qwen.txt", "results-qwen.jsonl"),
-}
-LAUNCHER, CONFIGS, RESULTS = MODELS["bolt"]
+LAUNCHER, CONFIGS, RESULTS = "run.sh", "configs.txt", "results.jsonl"
 
 
 def load_configs():
@@ -63,7 +58,7 @@ def post(path, body, timeout=900):
 
 def chat(content, max_tokens, seed=7):
     body = {"messages": [{"role": "user", "content": content}], "max_tokens": max_tokens, "seed": seed,
-            "chat_template_kwargs": {"enable_thinking": False}}
+            "reasoning_effort": "none"}
     return post("/v1/chat/completions", body)["timings"]
 
 
@@ -101,7 +96,7 @@ def gpu_busy():
 
 
 def run_config(name, env, args, quick):
-    log_path = os.path.join(HERE, "logs", f"{LAUNCHER[4:-3]}-{name}.log")
+    log_path = os.path.join(HERE, "logs", f"{name}.log")
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     full_env = {**os.environ, "SEARCH": "0", "BROWSER": "0", "HOST": "127.0.0.1", "PORT": str(PORT), **env}
     vram = VramPeak()
@@ -153,7 +148,7 @@ def run_config(name, env, args, quick):
         result["status"] = "OOM" if "out of memory" in log_text else f"error: {e}"
     finally:
         result["vram_peak_mib"] = vram.stop()
-        # Stop run-bolt.sh only; its trap forwards one TERM to llama-server (signalling
+        # Stop run.sh only; its trap forwards one TERM to llama-server (signalling
         # both made the server see a "second interrupt" and sometimes hang holding VRAM).
         p.send_signal(signal.SIGTERM)
         try:
@@ -184,10 +179,7 @@ def main():
     ap.add_argument("configs", nargs="*", help="config names from bench/configs.txt (default: all)")
     ap.add_argument("--quick", action="store_true", help="1 repetition and a 4K prompt")
     ap.add_argument("--report", action="store_true", help="show the latest saved result per config and exit")
-    ap.add_argument("--model", choices=MODELS, default="bolt", help="launcher/configs/results set (default: bolt)")
     a = ap.parse_args()
-    global LAUNCHER, CONFIGS, RESULTS
-    LAUNCHER, CONFIGS, RESULTS = MODELS[a.model]
     results_path = os.path.join(HERE, RESULTS)
 
     if a.report:

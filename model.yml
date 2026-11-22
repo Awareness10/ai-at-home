@@ -1,43 +1,26 @@
-# Model files used by run-bolt.sh / run-qwen.sh, in the spirit of conandata.yml.
-# URLs are pinned to the Hugging Face commit that was downloaded; sha256 is the file's LFS hash.
-# Download one with:  curl -L -o <dest> <url>  and check with:  sha256sum <dest>
+# Model files used by run.sh. URLs are pinned to the Hugging Face commit that was downloaded; sha256 is
+# the file's LFS hash. Download with:  curl -L -o <dest>/<name> <url>  and check with:  sha256sum -c
+# Files of earlier models (Nemotron Bolt, Qwen3.6, Qwen3.8) are listed in docs/model-history.md.
 models:
-  nemotron-bolt:
-    dest: models/nemotron-bolt
+  inkling-2-mini:
+    dest: models/inkling-2-mini
     files:
-      - name: NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf
-        url: "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF/resolve/e0fecb69cb3e5e4c5e8a056fa2aec98c78e91246/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf"
-        sha256: "91d63363e782c8a3d5f4be42816eba8e0d42dd2530bd07a7d0d2dc440599af75"
-        size: 22018326528
-      - name: NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-LiLiCorr.gguf   # DFlash drafter (SPEC=1)
-        url: "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-LiLiCorr-GGUF/resolve/182d2987939e12f458298b5d5f6ef98912f4ad6c/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-LiLiCorr.gguf"
-        sha256: "080e1ea41c9562a7804dbf30c6fbd4d17e216c6b8ff666f88e6edb1816010194"
-        size: 998242560
-      - name: mmproj-NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf    # vision projector (VISION=1)
-        url: "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF/resolve/e0fecb69cb3e5e4c5e8a056fa2aec98c78e91246/mmproj-NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf"
-        sha256: "0ee891eadc7bf0cae6289b249c74eb1ef420534351f6ef8b64d49f0ca6a926b0"
-        size: 1733692736
+      # AtomicChat's uncensored Inkling 2 Mini (refusal direction removed with a rank-1 edit, baked in).
+      # IQ3_S: KLD 0.0235 / top-1 93.8% vs BF16; leaves room for 48K context + the drafter on 16 GB.
+      - name: Inkling-2-Mini-Uncensored-AD-IQ3_S.gguf
+        url: "https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF/resolve/40886ab636cabb4decf4998224f790b462ab048e/Inkling-2-Mini-Uncensored-AD-IQ3_S.gguf"
+        sha256: "23a8e6792481b6f1d0ebad51399e9ee2a2c2be8525b09ed1ae6737811159f892"
+        size: 13340510176
 
-  qwen3.6-35b-a3b:
-    dest: models/qwen3.6-35b-a3b
-    files:
-      - name: Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf   # MODEL=stock (default)
-        url: "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
-        sha256: "55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1"
-        size: 22853663008
-      - name: Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-Q4_K_M.gguf   # MODEL=heretic
-        url: "https://huggingface.co/llmfan46/Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-GGUF/resolve/fa96dc904fe4dafb415ca707afab30aee2d2e703/Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-Q4_K_M.gguf"
-        sha256: "fc89d92377b27fe0f80eb683a5105d0921234c24f7c1d70ecc2356ddf994d781"
-        size: 21780313248
-
-  qwen3.8-27b:
-    dest: models/qwen3.8-27b
-    files:
-      - name: Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf   # MODEL=q38 (dense, with MTP head)
-        url: "https://huggingface.co/ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF/resolve/d562806dbafae37109975e970aae91b43e73b440/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf"
-        sha256: "58fd826723939933dc86f45b7fe04545cbc2de1c70f6fe2cdd3858c87a98c12f"
-        size: 12120016960
-      - name: RVN-Qwen3.8-27B-Heretic-GSQ-RCO-IQ3_S-mtp.gguf   # MODEL=q38h (uncensored, with MTP head)
-        url: "https://huggingface.co/0bserverx/Qwen3.8-27B-Heretic-GSQ-RCO-GGUF/resolve/1b65f1eb296b08113e89b43d8ab634c6b555bf98/RVN-Qwen3.8-27B-Heretic-GSQ-RCO-IQ3_S-mtp.gguf"
-        sha256: "a4adabb80876639edf19db8f9f8197492fa5c26e82ee1fdb6f7dd2136d7c70c1"
-        size: 12246459840
+      # DSpark drafter (SPEC=1). Not downloadable in a format the current llama.cpp PR loads: built by
+      # scripts/make-drafter.sh from these pinned sources; rebuilding with the same llama.cpp gives the same
+      # sha256 (checked 2026-11-22). A changed conversion script may change it.
+      - name: dspark-Inkling-2-Mini-Q4_0.gguf
+        build: scripts/make-drafter.sh
+        sha256: "7ab93f64cfd12b84316de68b0be1c41c69379221d52fbc8fcb5e3570fd22c204"
+        size: 219998464
+        sources:
+          - url: "https://huggingface.co/thinkingmachines/Inkling-2-Mini/resolve/b85c3cfa615fc413cc9af3379f491b963f3b586a/mtp.safetensors"
+            sha256: "7c3b651317f01f73bcf4e1dceba66ef8b7e1a1eac6bc171e882e690a4b10a1d2"
+          - url: "https://huggingface.co/thinkingmachines/Inkling-2-Mini/resolve/b85c3cfa615fc413cc9af3379f491b963f3b586a/model-00001-of-00001.safetensors"
+            tensors: [model.llm.unembed.weight, model.llm.embed_norm.weight]   # range requests, 0.93 GB

@@ -1,0 +1,2719 @@
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index b40eb553..8db83f65 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -1140,8 +1140,8 @@ protected:
+         llama_set_causal_attn(ctx_dft, causal_attn); // DFlash needs non-causal attention unless the model says otherwise
+     }
+ 
+-    // only LiliCorr uses this, to keep the context features for its scorer; the other heads only need the KV cache
+-    // called after the host copy injection of a chunk, while h_nextn still holds the context features of batch_inject
++    // LiliCorr and the Inkling2 DSpark keep context features from h_nextn; the other heads only need the KV cache
++    // called after the injection of a chunk, while h_nextn still holds the context features of batch_inject
+     virtual void store_context_features(llama_seq_id /*seq_id*/, int32_t /*n_chunk*/) {}
+ 
+ public:
+@@ -1245,6 +1245,7 @@ public:
+                                 __func__, rc, (int) n_chunk, (int) offset);
+                         return false;
+                     }
++                    store_context_features(seq_id, n_chunk);
+                     continue;
+                 }
+ 
+@@ -1374,6 +1375,19 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+     // bonus anchor (SpecForge exports) when false: slot 0 is a bonus token, not a prediction slot
+     bool sample_from_anchor = true;
+ 
++    // the Markov head reads the context state of the last committed token (Inkling2 f_rnn)
++    // it comes back from the injection as h_nextn, kept for the last ctx_rows positions of each sequence
++    bool has_markov_context = false;
++    size_t ctx_rows = 0;
++    std::vector<float>     ctx_embd;
++    std::vector<llama_pos> ctx_pos;
++
++    // per-token state of the block tokens, n_embd_dec wide: the context state on the anchor row, [uniform | 1/temp] on the draft rows, see llama_batch_ext_select_n_embd_state
++    // with probabilistic drafting the graph draws each block token from it and returns [token, k, ids, probs] in h_nextn
++    std::vector<float>        block_state;
++    std::vector<std::mt19937> draw_rng;
++    std::vector<int64_t>      draw_seed; // the seed each generator was last seeded with (-1: reseed)
++
+     common_speculative_impl_draft_dspark(const common_params_speculative & params, uint32_t n_seq)
+         : common_speculative_impl_draft_dflash(params, n_seq, COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK)
+     {
+@@ -1384,6 +1398,18 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+             if (llama_model_meta_val_str(model_dft, "dflash.sample_from_anchor", buf, sizeof(buf)) >= 0) {
+                 sample_from_anchor = std::strcmp(buf, "true") == 0;
+             }
++            if (llama_model_meta_val_str(model_dft, "dflash.has_markov_context", buf, sizeof(buf)) >= 0) {
++                has_markov_context = std::strcmp(buf, "true") == 0;
++            }
++        }
++
++        if (has_markov_context) {
++            ctx_rows = (size_t) block_size + 1;
++            ctx_embd.resize((size_t) n_seq * ctx_rows * (size_t) n_embd_dec);
++            ctx_pos.assign((size_t) n_seq * ctx_rows, -1);
++            block_state.reserve((size_t) n_seq * block_size * n_embd_dec);
++            draw_rng.resize(n_seq);
++            draw_seed.assign(n_seq, -1);
+         }
+ 
+         if (this->params.p_min > 0.0f) {
+@@ -1396,17 +1422,59 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+             }
+         }
+ 
+-        LOG_INF("%s: - sample_from_anchor=%s\n", __func__, sample_from_anchor ? "true" : "false");
++        LOG_INF("%s: - sample_from_anchor=%s, has_markov_context=%s\n", __func__,
++                sample_from_anchor ? "true" : "false", has_markov_context ? "true" : "false");
+ 
+         // anchor-first DSpark yields a full block_size draft tokens
++        // the context state is read back from h_nextn at every injected row
+         init({
+             /* .n_draft_max      = */ sample_from_anchor ? block_size : block_size - 1,
+             /* .backend_sampling = */ true,
+             /* .dev_features     = */ true,
+-            /* .nextn_masked     = */ true,
++            /* .nextn_masked     = */ !has_markov_context,
+         });
+     }
+ 
++protected:
++    void store_context_features(llama_seq_id seq_id, int32_t n_chunk) override {
++        if (!has_markov_context) {
++            return;
++        }
++        const float * state = llama_get_embeddings_nextn(params.ctx_dft);
++        if (!state) {
++            return;
++        }
++        const llama_pos pos_min = std::max(0, batch_inject.tokens.back().pos[0] - block_size);
++        for (int32_t i = 0; i < n_chunk; ++i) {
++            const llama_pos pos = batch_inject.tokens[i].pos[0];
++            if (pos < pos_min) {
++                continue;
++            }
++            const size_t slot = (size_t) seq_id * ctx_rows + (size_t) pos % ctx_rows;
++            std::memcpy(ctx_embd.data() + slot * (size_t) n_embd_dec, state + (size_t) i * n_embd_dec, (size_t) n_embd_dec * sizeof(float));
++            ctx_pos[slot] = pos;
++        }
++    }
++
++    // context state of the token before the block, nullptr if it was not injected
++    const float * get_context_state(llama_seq_id seq_id, llama_pos pos) const {
++        if (pos < 0) {
++            return nullptr;
++        }
++        const size_t slot = (size_t) seq_id * ctx_rows + (size_t) pos % ctx_rows;
++        return ctx_pos[slot] == pos ? ctx_embd.data() + slot * (size_t) n_embd_dec : nullptr;
++    }
++
++public:
++    void begin(llama_seq_id seq_id, const llama_tokens & prompt) override {
++        // the markov context draws: reseed per request rather than per round, or two identical requests differ
++        if (has_markov_context && seq_id >= 0 && seq_id < (llama_seq_id) n_seq) {
++            draw_seed[seq_id] = -1;
++        }
++
++        common_speculative_impl_draft_dflash::begin(seq_id, prompt);
++    }
++
+     void draft(common_speculative_draft_params_vec & dparams) override {
+         auto & ctx_dft = params.ctx_dft;
+ 
+@@ -1416,6 +1484,9 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+         // record where each block starts and its size
+         std::vector<int32_t> i_block_beg(n_seq, -1);
+         std::vector<int32_t> n_block    (n_seq,  0);
++        std::vector<bool>    sampled    (n_seq,  false);
++
++        block_state.clear();
+ 
+         for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+             auto & dp = dparams[seq_id];
+@@ -1423,16 +1494,53 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+                 continue;
+             }
+ 
++            // the Markov head reads the context state of the token before the block, no draft without it
++            const float * state = has_markov_context ? get_context_state(seq_id, dp.pos0 - 1) : nullptr;
++            if (has_markov_context && !state) {
++                continue;
++            }
++
++            // the full block of a markov context draft has to fit in the draft context
++            if (has_markov_context && (uint64_t) dp.pos0 + block_size > llama_n_ctx_seq(ctx_dft)) {
++                continue;
++            }
++
++            // the graph draws the block at the target's temperature, the verifier then does rejection sampling with q
++            sampled[seq_id] = has_markov_context && params.probabilistic && dp.result_q && dp.temp > 0.0f;
++            if (sampled[seq_id] && draw_seed[seq_id] != dp.seed) {
++                draw_seed[seq_id] = dp.seed;
++                // the default seed means random; mixed so it differs from the target's, as in spec_retune
++                draw_rng[seq_id].seed(dp.seed == LLAMA_DEFAULT_SEED ? std::random_device{}() : dp.seed ^ 0x85ebca6bu);
++            }
++
+             common_sampler_reset(smpls[seq_id].get());
+ 
+             const int32_t n = (int32_t) dp.pos0;
+ 
++            // the block attention is non-causal: a draft with a markov context decodes the full trained block, then reads n_max of it
+             const int32_t n_draft = params.n_max;
+-            const int32_t n_block_tokens = n_draft + (sample_from_anchor ? 0 : 1);
++            const int32_t n_block_tokens = has_markov_context ? block_size : n_draft + (sample_from_anchor ? 0 : 1);
+             i_block_beg[seq_id] = batch.size();
+             n_block    [seq_id] = n_block_tokens;
+             for (int32_t i = 0; i < n_block_tokens; ++i) {
+-                batch.add(i == 0 ? dp.id_last : mask_token_id, n + i, seq_id, true);
++                const int32_t idx = batch.add(i == 0 ? dp.id_last : mask_token_id, n + i, seq_id, true);
++                if (state) {
++                    // reserved up front, so the views of the earlier tokens stay valid
++                    GGML_ASSERT(block_state.size() + n_embd_dec <= block_state.capacity());
++                    float * row = block_state.data() + block_state.size();
++                    if (i == 0) {
++                        block_state.insert(block_state.end(), state, state + n_embd_dec);
++                    } else {
++                        block_state.resize(block_state.size() + n_embd_dec, 0.0f);
++                        if (sampled[seq_id]) {
++                            // u in [0, 1): a draw in double can round up to 1 in float
++                            const float u = (float) std::uniform_real_distribution<double>(0.0, 1.0)(draw_rng[seq_id]);
++                            row[0] = std::min(u, std::nextafter(1.0f, 0.0f));
++                            row[1] = 1.0f / dp.temp;
++                        }
++                    }
++                    batch.set_embd_state(idx, { row, 1, (size_t) n_embd_dec });
++                }
+             }
+         }
+ 
+@@ -1460,11 +1568,36 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+ 
+             auto & result = *dp.result;
+ 
+-            // DSpark: read from the first draft slot, truncate below the confidence threshold
+-            const float * conf = params.p_min > 0.0f ? llama_get_embeddings_nextn(ctx_dft) : nullptr;
+             // bonus-anchor drafts read the mask positions only, like DFlash
+             const int32_t i_draft_beg = sample_from_anchor ? 0 : 1;
+-            for (int32_t i = i_draft_beg; i < n_block_tokens; ++i) {
++            const int32_t i_draft_end = std::min(n_block_tokens, i_draft_beg + params.n_max);
++
++            if (sampled[seq_id]) {
++                // the tokens the graph drew, and the distribution q each one was drawn from
++                const float * draws = llama_get_embeddings_nextn(ctx_dft);
++                GGML_ASSERT(draws && "DSpark draws missing from h_nextn");
++                for (int32_t i = i_draft_beg; i < i_draft_end; ++i) {
++                    const float * row = draws + (size_t) (beg + i) * n_embd_dec;
++                    const int32_t n_cand = (int32_t) row[1];
++
++                    auto & q = dp.result_q->emplace_back();
++                    q.reserve(n_cand);
++                    for (int32_t k = 0; k < n_cand; ++k) {
++                        const float p = row[2 + n_cand + k];
++                        q.push_back({ (llama_token) row[2 + k], std::log(p), p });
++                    }
++                    result.push_back((llama_token) row[0]);
++                }
++                if (result.size() < (size_t) params.n_min) {
++                    result.clear();
++                    dp.result_q->clear();
++                }
++                continue;
++            }
++
++            // DSpark: read from the first draft slot, truncate below the confidence threshold
++            const float * conf = params.p_min > 0.0f ? llama_get_embeddings_nextn(ctx_dft) : nullptr;
++            for (int32_t i = i_draft_beg; i < i_draft_end; ++i) {
+                 const int32_t idx = beg + i;
+ 
+                 if (conf && conf[(size_t) idx * n_embd_dec] < params.p_min) {
+@@ -3136,6 +3269,19 @@ common_speculative_init_result::common_speculative_init_result(
+ 
+         pimpl->model.reset(model_dft);
+ 
++        // a draft with a markov context decodes its full trained block, whatever n_max is
++        {
++            char buf[32] = {};
++            if (llama_model_meta_val_str(model_dft, "dflash.has_markov_context", buf, sizeof(buf)) >= 0 && std::strcmp(buf, "true") == 0 &&
++                llama_model_meta_val_str(model_dft, "dflash.block_size",         buf, sizeof(buf)) >= 0) {
++                const uint32_t block_size = (uint32_t) std::max(1, std::atoi(buf));
++                cparams.n_outputs_max = std::max(cparams.n_outputs_max, cparams.n_seq_max * block_size);
++                if (cparams.n_outputs_max_per_seq > 1) {
++                    cparams.n_outputs_max_per_seq = std::max(cparams.n_outputs_max_per_seq, block_size);
++                }
++            }
++        }
++
+         llama_context * ctx_dft = llama_init_from_model(model_dft, cparams);
+         if (ctx_dft == nullptr) {
+             LOG_ERR("%s: failed to create MTP context\n", __func__);
+diff --git a/conversion/inkling2.py b/conversion/inkling2.py
+index 63e73a6d..ce924591 100644
+--- a/conversion/inkling2.py
++++ b/conversion/inkling2.py
+@@ -329,6 +329,173 @@ class Inkling2LoopModel(Inkling2Model):
+             yield self.format_tensor_name(gguf.MODEL_TENSOR.LOOP_MSG_QUERY, start + i, ".weight"), query
+ 
+ 
++def _fold_markov_chunk(unembed: Callable[[], Tensor], weight: Tensor | None, bias: Tensor | None, rows: slice) -> np.ndarray:
++    head = LazyTorchTensor.to_eager(unembed()[rows]).double()
++    out = head @ weight if weight is not None else head @ bias
++    return out.float().numpy()
++
++
++class Inkling2DSparkModel(Inkling2Model):
++    """Inkling2 DSpark draft (mtp.safetensors) as a DFLASH GGUF, export with --dspark"""
++    model_arch = gguf.MODEL_ARCH.DFLASH
++
++    _TARGET = {
++        "model.llm.unembed.weight": "target.unembed",
++        "model.language_model.unembed.weight": "target.unembed",
++        "lm_head.weight": "target.unembed",
++        "model.llm.embed_norm.weight": "target.embed_norm",
++        "model.language_model.embed_norm.weight": "target.embed_norm",
++        "model.language_model.embed_tokens.embed_norm.weight": "target.embed_norm",
++    }
++
++    _LAYER = {
++        "self_attn.k_proj_ctx.weight": gguf.MODEL_TENSOR.DFLASH_ATTN_K_CTX,
++        "self_attn.v_proj_ctx.weight": gguf.MODEL_TENSOR.DFLASH_ATTN_V_CTX,
++        "self_attn.k_norm_ctx.weight": gguf.MODEL_TENSOR.DFLASH_ATTN_K_CTX_NORM,
++        "dflare_norm.weight":          gguf.MODEL_TENSOR.DFLASH_CTX_NORM,
++    }
++
++    _ROOT = {
++        "target.embed_norm":                gguf.MODEL_TENSOR.TOKEN_EMBD_NORM,
++        "mtp.norm.weight":                  gguf.MODEL_TENSOR.OUTPUT_NORM,
++        "mtp.markov_head.markov_w1.weight": gguf.MODEL_TENSOR.DSPARK_MARKOV_W1,
++        "mtp.markov_head.rnn_proj.weight":  gguf.MODEL_TENSOR.DSPARK_JOINT_PROJ,
++        "mtp.markov_head.rnn_proj.bias":    gguf.MODEL_TENSOR.DSPARK_JOINT_PROJ,
++        "mtp.markov_head.dflare_norm.weight": gguf.MODEL_TENSOR.DSPARK_MARKOV_CTX_NORM,
++    }
++
++    def __init__(self, *args, **kwargs):
++        self._folded: dict[str, gguf.LazyChunkedTensor] = {}
++        super().__init__(*args, **kwargs)
++        hp = self.hparams
++        mtp = hp.get("mtp_config")
++        if not mtp:
++            raise ValueError("Inkling2 DSpark export needs the mtp_config")
++        if mtp.get("markov_head_type") != "rnn_hidden" or mtp.get("q_bias") or mtp.get("o_bias") or mtp["hidden_size"] != hp["hidden_size"]:
++            raise ValueError(f"Inkling2 DSpark: unsupported mtp_config {mtp}")
++        # ids count loop passes, the last id is the final norm output
++        n_visits = self.block_count
++        if (loop := hp.get("loop_config")) is not None:
++            n_visits += (loop["num_passes"] - 1) * (loop["core_end"] - loop["core_start"])
++        targets = mtp["target_layer_ids"]
++        if len(targets) < 2 or targets != sorted(set(targets)) or targets[-1] != n_visits:
++            raise ValueError(f"Inkling2 DSpark: target_layer_ids {targets} must be sorted and end at {n_visits}")
++        self.mtp = mtp
++        self.block_count = mtp["num_hidden_layers"]
++        self.tensor_map = gguf.get_tensor_name_map(self.model_arch, self.block_count)
++
++    def index_tensors(self, remote_hf_model_id: str | None = None) -> dict[str, Callable[[], Tensor]]:
++        if remote_hf_model_id is not None:
++            raise NotImplementedError("Inkling2 DSpark export needs a local checkpoint")
++        # mtp.safetensors is not in the weight map, unembed and embed_norm come from the target
++        tensors = self.index_local_tensors("mtp")
++        tensors.update(self.index_local_tensors("model"))
++        return tensors
++
++    @classmethod
++    def filter_tensors(cls, item: tuple[str, Callable[[], Tensor]]) -> tuple[str, Callable[[], Tensor]] | None:
++        name, gen = item
++        if name in cls._TARGET:
++            return cls._TARGET[name], gen
++        if name.startswith(("model.", "lm_head.")):
++            return None
++        if name.startswith("layers."):
++            return f"model.{name}", gen
++        return f"mtp.{name}", gen
++
++    def dequant_model(self):
++        super().dequant_model()
++        if "target.unembed" not in self.model_tensors:
++            raise ValueError("Inkling2 DSpark: missing the target unembed")
++        unembed = self.model_tensors.pop("target.unembed")
++        weight = LazyTorchTensor.to_eager(self.model_tensors.pop("mtp.markov_head.hidden_out.weight")()).double()
++        bias = LazyTorchTensor.to_eager(self.model_tensors.pop("mtp.markov_head.hidden_out.bias")()).double()
++        n_vocab, n_embd = unembed().shape
++        if weight.shape[0] != n_embd or bias.shape != (n_embd,):
++            raise ValueError(f"Inkling2 DSpark: hidden_out {tuple(weight.shape)} does not match unembed {(n_vocab, n_embd)}")
++        # markov_w2 = unembed @ hidden_out, fp64 like vLLM, one row chunk at a time
++        # padded tokens are never sampled, so keep only the tokenizer rows
++        n_vocab = self.hparams["unpadded_vocab_size"]
++        row_chunks = [slice(i, min(i + 4096, n_vocab)) for i in range(0, n_vocab, 4096)]
++        for name, w, b, shape in (
++            ("mtp.markov_head.fold.weight", weight, None, (n_vocab, weight.shape[1])),
++            ("mtp.markov_head.fold.bias", None, bias, (n_vocab,)),
++        ):
++            self._folded[name] = gguf.LazyChunkedTensor([partial(_fold_markov_chunk, unembed, w, b, r) for r in row_chunks], shape, np.float32)
++            self.model_tensors[name] = lambda shape=shape: torch.empty(shape, dtype=torch.float32, device="meta")
++
++    def prepare_metadata(self, vocab_only: bool):
++        from_dir = self.fname_out.is_dir()
++        super().prepare_metadata(vocab_only=vocab_only)
++        if from_dir:
++            self.fname_out = self.fname_out.parent / f"dspark-{self.fname_out.name}"
++
++    def set_vocab(self):
++        super().set_vocab()
++        # block uses mask_embd, mask token id is not used
++        self.gguf_writer.add_mask_token_id(0)
++
++    def set_gguf_parameters(self):
++        hp, mtp = self.hparams, self.mtp
++        n = self.block_count
++        w = self.gguf_writer
++        w.add_block_count(n)
++        w.add_context_length(mtp["max_position_embeddings"])
++        w.add_embedding_length(mtp["hidden_size"])
++        w.add_feed_forward_length(mtp["intermediate_size"])
++        w.add_head_count(mtp["num_attention_heads"])
++        w.add_head_count_kv(mtp["num_key_value_heads"])
++        w.add_key_length(mtp["head_dim"])
++        w.add_value_length(mtp["head_dim"])
++        w.add_rope_dimension_count(mtp["head_dim"])
++        w.add_rope_freq_base(float(mtp["rope_theta"]))
++        w.add_layer_norm_rms_eps(mtp["rms_norm_eps"])
++        # the block sees W positions before the anchor, llama.cpp SWA sees n_swa - 1
++        w.add_sliding_window(mtp["sliding_window_size"] + 1)
++        w.add_sliding_window_pattern([i in mtp["local_layer_ids"] for i in range(n)])
++        w.add_final_logit_softcapping(hp["final_logit_softcapping"])
++        w.add_block_size(mtp["block_size"])
++        w.add_target_layers(mtp["target_layer_ids"])
++        # slot 0 is the anchor, it does not predict a token
++        w.add_sample_from_anchor(False)
++        w.add_has_confidence_head(False)
++        w.add_has_markov_context(True)
++        w.add_file_type(self.ftype)
++
++    def modify_tensors(self, data_torch: Tensor, name: str, bid: int | None) -> Iterable[tuple[str, Tensor]]:
++        if name in self._folded:
++            suffix = ".bias" if name.endswith(".bias") else ".weight"
++            yield self.format_tensor_name(gguf.MODEL_TENSOR.DSPARK_MARKOV_W2, None, suffix), cast("Tensor", self._folded[name])
++            return
++        if name == "mtp.markov_head.markov_w1.weight":
++            data_torch = data_torch[:self.hparams["unpadded_vocab_size"]]
++        if name in self._ROOT:
++            suffix = ".bias" if name.endswith(".bias") else ".weight"
++            yield self.format_tensor_name(self._ROOT[name], None, suffix), data_torch
++            return
++        if name == "mtp.fuse_weight":
++            if tuple(data_torch.shape) != (self.block_count + 1, len(self.mtp["target_layer_ids"])):
++                raise ValueError(f"Inkling2 DSpark: unexpected fuse_weight shape {tuple(data_torch.shape)}")
++            # one row per draft layer, the last row is for the markov head
++            alpha = torch.softmax(data_torch.float(), dim=-1)
++            for i in range(self.block_count):
++                yield self.format_tensor_name(gguf.MODEL_TENSOR.DFLASH_CTX_MIX, i), alpha[i]
++            yield self.format_tensor_name(gguf.MODEL_TENSOR.DSPARK_MARKOV_CTX_MIX), alpha[-1]
++            return
++        if name == "mtp.mask_embed":
++            # copy the one mask embedding to each mask slot
++            yield self.format_tensor_name(gguf.MODEL_TENSOR.DSPARK_MASK_EMBD), data_torch.unsqueeze(0).expand(self.mtp["block_size"] - 1, -1).contiguous()
++            return
++        if name.startswith("mtp."):
++            raise ValueError(f"Inkling2 DSpark: unexpected tensor {name!r}")
++        assert bid is not None
++        key = name.removeprefix(f"model.layers.{bid}.")
++        if key in self._LAYER:
++            yield self.format_tensor_name(self._LAYER[key], bid), data_torch
++            return
++        yield from TextModel.modify_tensors(self, data_torch, name, bid)
++
++
+ @ModelBase.register("Inkling2ForConditionalGeneration", "Inkling2LoopForConditionalGeneration")
+ class Inkling2VisionModel(MmprojModel):
+     def get_vision_config(self):
+diff --git a/convert_hf_to_gguf.py b/convert_hf_to_gguf.py
+index 8cee1f86..11fa4a35 100755
+--- a/convert_hf_to_gguf.py
++++ b/convert_hf_to_gguf.py
+@@ -136,7 +136,7 @@ def parse_args() -> argparse.Namespace:
+     )
+     parser.add_argument(
+         "--dspark", action="store_true",
+-        help="Export only the DeepSeek-V4 or Mistral Large 4 DSpark draft tensors as a separate GGUF.",
++        help="Export only the DeepSeek-V4, Mistral Large 4 or Inkling 2 DSpark draft tensors as a separate GGUF.",
+     )
+     parser.add_argument(
+         "--mistral-format", action="store_true",
+@@ -289,8 +289,11 @@ def main() -> None:
+                     sys.exit(1)
+                 from conversion.mistral4 import MistralLarge4DSparkModel
+                 model_class = MistralLarge4DSparkModel
++            elif model_architecture in ("Inkling2ForConditionalGeneration", "Inkling2ForCausalLM", "Inkling2LoopForConditionalGeneration", "Inkling2LoopForCausalLM"):
++                from conversion.inkling2 import Inkling2DSparkModel
++                model_class = Inkling2DSparkModel
+             elif model_architecture not in ("DeepseekV4ForCausalLM", "DeepseekV41ForCausalLM"):
+-                logger.error("--dspark is only supported for DeepseekV4ForCausalLM, DeepseekV41ForCausalLM and Mistral Large 4")
++                logger.error("--dspark is only supported for DeepseekV4ForCausalLM, DeepseekV41ForCausalLM, Mistral Large 4 and Inkling 2")
+                 sys.exit(1)
+             elif model_architecture == "DeepseekV41ForCausalLM":
+                 from conversion.deepseek41 import DeepseekV41DSparkModel
+diff --git a/docs/speculative.md b/docs/speculative.md
+index 48e9d757..c3107cd0 100644
+--- a/docs/speculative.md
++++ b/docs/speculative.md
+@@ -132,6 +132,20 @@ llama-server -m Qwen3-4B.gguf -md Qwen3-4B-DSpark.gguf \
+ acceptance (from the draft's confidence head) falls below `P` (default 0 = disabled).
+ Values above 0 require a draft with a confidence head.
+ 
++Inkling 2 ships its DSpark drafter as `mtp.safetensors` in the model directory. Export it from a local
++checkpoint with `--dspark`; the converter also reads the target's lm head and embedding norm from there:
++
++```bash
++python convert_hf_to_gguf.py /path/to/Inkling-2-Mini --dspark --outtype bf16 --outfile Inkling-2-Mini-DSpark.gguf
++
++llama-server -m Inkling-2-Mini.gguf -md Inkling-2-Mini-DSpark.gguf \
++    --spec-type draft-dspark --spec-draft-n-max 3 -fa on --jinja
++```
++
++The Inkling 2 drafter always decodes its full trained block. It also supports `--spec-draft-sampling probabilistic`:
++at a positive request temperature, each drawn token conditions the next one, and the target verifies the draft by
++rejection sampling.
++
+ Currently only drafts with a Qwen3 backbone are supported; support for other backbones
+ (e.g. Gemma4) is planned.
+ 
+diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
+index 2f466e2e..dc981f03 100644
+--- a/ggml/include/ggml.h
++++ b/ggml/include/ggml.h
+@@ -2292,6 +2292,15 @@ extern "C" {
+             struct ggml_tensor * a,
+             struct ggml_tensor * sinks);
+ 
++    GGML_API bool ggml_flash_attn_ext_has_indexed_bias(const struct ggml_tensor * a);
++
++    // Add table[indices[key, query], head, query] to the mask before its F16 rounding.
++    // Queries from all streams are flattened in stream order. Indices must be in [0, table->ne[0]).
++    GGML_API void ggml_flash_attn_ext_add_indexed_bias(
++            struct ggml_tensor * a,
++            struct ggml_tensor * table,
++            struct ggml_tensor * indices);
++
+     // TODO: needs to be adapted to ggml_flash_attn_ext
+     GGML_API struct ggml_tensor * ggml_flash_attn_back(
+             struct ggml_context * ctx,
+diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
+index 54d85b59..466ef72a 100644
+--- a/ggml/src/ggml-backend-meta.cpp
++++ b/ggml/src/ggml-backend-meta.cpp
+@@ -152,6 +152,10 @@ static ggml_backend_buffer_type_t ggml_backend_meta_device_get_buffer_type(ggml_
+ static ggml_backend_buffer_type_t ggml_backend_meta_device_get_host_buffer_type(ggml_backend_dev_t dev);
+ 
+ static bool ggml_backend_meta_device_supports_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
++    if (op->op == GGML_OP_FLASH_ATTN_EXT && ggml_flash_attn_ext_has_indexed_bias(op)) {
++        return false;
++    }
++
+     GGML_ASSERT(ggml_backend_dev_is_meta(dev));
+     const ggml_backend_meta_device_context * meta_dev_ctx = (const ggml_backend_meta_device_context *) dev->context;
+     return std::all_of(meta_dev_ctx->simple_devs.begin(), meta_dev_ctx->simple_devs.end(),
+diff --git a/ggml/src/ggml-cann/ggml-cann.cpp b/ggml/src/ggml-cann/ggml-cann.cpp
+index 0adc8680..4ea2f216 100644
+--- a/ggml/src/ggml-cann/ggml-cann.cpp
++++ b/ggml/src/ggml-cann/ggml-cann.cpp
+@@ -2679,8 +2679,8 @@ static bool ggml_backend_cann_supports_op(ggml_backend_dev_t dev, const ggml_ten
+             return true;
+         case GGML_OP_FLASH_ATTN_EXT:
+             {
+-                // K/V row lists (ggml_flash_attn_ext_rows) are not supported
+-                if (op->src[5] != nullptr) {
++                // K/V row lists and indexed bias are not supported
++                if (op->src[5] != nullptr || ggml_flash_attn_ext_has_indexed_bias(op)) {
+                     return false;
+                 }
+ #ifdef ASCEND_310P
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.cpp b/ggml/src/ggml-cpu/ggml-cpu.cpp
+index 29783400..23f05e28 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.cpp
++++ b/ggml/src/ggml-cpu/ggml-cpu.cpp
+@@ -422,6 +422,10 @@ static ggml_backend_buffer_t ggml_backend_cpu_device_buffer_from_host_ptr(ggml_b
+ }
+ 
+ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const struct ggml_tensor * op) {
++    if (op->op == GGML_OP_FLASH_ATTN_EXT && ggml_flash_attn_ext_has_indexed_bias(op)) {
++        return false;
++    }
++
+     const struct ggml_tensor * src0 = op->src[0];
+     const struct ggml_tensor * src1 = op->src[1];
+ 
+diff --git a/ggml/src/ggml-cuda/fattn-common.cuh b/ggml/src/ggml-cuda/fattn-common.cuh
+index fc0cc740..9ed4e7ce 100644
+--- a/ggml/src/ggml-cuda/fattn-common.cuh
++++ b/ggml/src/ggml-cuda/fattn-common.cuh
+@@ -18,6 +18,23 @@
+ // The macro on the following line shifts it by a factor of 2**3=8, as was needed to fix https://github.com/ggml-org/llama.cpp/issues/18606 .
+ #define FATTN_KQ_MAX_OFFSET (3.0f*0.6931f)
+ 
++struct fattn_indexed_bias {
++    const float * table;
++    const int32_t * indices;
++    int64_t n_bins;
++    int64_t n_keys;
++    int64_t query_stride;
++
++    __device__ fattn_indexed_bias for_head(int64_t first_query, int head) const {
++        return {table + first_query*query_stride + head*n_bins, indices + first_query*n_keys, n_bins, n_keys, query_stride};
++    }
++
++    __device__ half add(half mask, int query, int key) const {
++        const int bin = indices[query*n_keys + key];
++        return uint32_t(bin) < n_bins ? __float2half(__half2float(mask) + table[query*query_stride + bin]) : mask;
++    }
++};
++
+ typedef void (* fattn_kernel_t)(
+         const char * __restrict__ Q,
+         const char * __restrict__ K,
+@@ -40,7 +57,8 @@ typedef void (* fattn_kernel_t)(
+                             const int32_t nb11, const int32_t nb12, const int64_t nb13,
+                             const int32_t nb21, const int32_t nb22, const int64_t nb23,
+                             const int32_t ne31, const int32_t ne32, const int32_t ne33,
+-                            const int32_t nb31, const int64_t nb32, const int64_t nb33);
++                            const int32_t nb31, const int64_t nb32, const int64_t nb33,
++        const fattn_indexed_bias bias);
+ 
+ typedef float (*vec_dot_KQ_t)(
+     const char * __restrict__ K_c, const void * __restrict__ Q_v, const int * __restrict__ Q_q8 , const void * __restrict__ Q_ds);
+@@ -1170,7 +1188,7 @@ void launch_fattn(
+     // Optional optimization where the mask is scanned to determine whether part of the calculation can be skipped.
+     // Only worth the overhead if there is at lease one FATTN_KQ_STRIDE x FATTN_KQ_STRIDE square to be skipped or
+     //     multiple sequences of possibly different lengths, or kv_rows lists that end with padding.
+-    const bool scan_mask = !use_sparse && mask && mask->ne[2] == 1 && n_kv_cols % FATTN_KQ_STRIDE == 0 && (Q->ne[1] >= 1024 || Q->ne[3] > 1 || kv_rows);
++    const bool scan_mask = !dst->src[6] && !use_sparse && mask && mask->ne[2] == 1 && n_kv_cols % FATTN_KQ_STRIDE == 0 && (Q->ne[1] >= 1024 || Q->ne[3] > 1 || kv_rows);
+     if (scan_mask) {
+         const int64_t s31 = mask->nb[1] / sizeof(half2);
+         const int64_t s33 = mask->nb[3] / sizeof(half2);
+@@ -1324,7 +1342,12 @@ void launch_fattn(
+         K->ne[0], n_kv, K->ne[2], K->ne[3], nb11, nb12, nb13,
+         nb21, nb22, nb23,
+         mask ? mask->ne[1] : 0, mask ? mask->ne[2] : 0, mask ? mask->ne[3] : 0,
+-        mask ? mask->nb[1] : 0, mask ? mask->nb[2] : 0, mask ? mask->nb[3] : 0
++        mask ? mask->nb[1] : 0, mask ? mask->nb[2] : 0, mask ? mask->nb[3] : 0,
++        fattn_indexed_bias{dst->src[6] ? (const float *) dst->src[6]->data : nullptr,
++                           dst->src[7] ? (const int32_t *) dst->src[7]->data : nullptr,
++                           dst->src[6] ? dst->src[6]->ne[0] : 0,
++                           dst->src[7] ? dst->src[7]->ne[0] : 0,
++                           dst->src[6] ? dst->src[6]->ne[0]*dst->src[6]->ne[1] : 0}
+     );
+     CUDA_CHECK(cudaGetLastError());
+ 
+diff --git a/ggml/src/ggml-cuda/fattn-mma-f16.cuh b/ggml/src/ggml-cuda/fattn-mma-f16.cuh
+index dea8d2ad..641cfa3d 100644
+--- a/ggml/src/ggml-cuda/fattn-mma-f16.cuh
++++ b/ggml/src/ggml-cuda/fattn-mma-f16.cuh
+@@ -1960,7 +1960,9 @@ static __global__ void flash_attn_ext_f16(
+                             const int32_t nb11, const int32_t nb12, const int64_t nb13,
+                             const int32_t nb21, const int32_t nb22, const int64_t nb23,
+                             const int32_t ne31, const int32_t ne32, const int32_t ne33,
+-                            const int32_t nb31, const int64_t nb32, const int64_t nb33) {
++                            const int32_t nb31, const int64_t nb32, const int64_t nb33,
++        const fattn_indexed_bias bias) {
++    GGML_UNUSED(bias);
+     ggml_cuda_pdl_sync(); // TODO optimize placement
+ #if defined(FLASH_ATTN_AVAILABLE) && (defined(VOLTA_MMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE))
+     const char * GGML_CUDA_RESTRICT Q              = Q_ptr;
+diff --git a/ggml/src/ggml-cuda/fattn-tile.cuh b/ggml/src/ggml-cuda/fattn-tile.cuh
+index 177b2f06..8987cf9b 100644
+--- a/ggml/src/ggml-cuda/fattn-tile.cuh
++++ b/ggml/src/ggml-cuda/fattn-tile.cuh
+@@ -374,9 +374,9 @@ static constexpr __device__ int ggml_cuda_fattn_tile_get_nbatch_K(const int DKQ,
+ }
+ 
+ // TODO: deduplicate with mma-f16
+-template<int warp_size, int nwarps, int I, int J, int J_padding, bool oob_check>
++template<int warp_size, int nwarps, int I, int J, int J_padding, bool oob_check, bool use_rows>
+ static __device__ __forceinline__ void flash_attn_tile_load_tile(
+-        const half2 * const __restrict__ KV, half2 * const __restrict__ tile_KV, const int stride_KV, const int i_sup) {
++        const half2 * const __restrict__ KV, half2 * const __restrict__ tile_KV, const int stride_KV, const int i_sup, const int * rows) {
+     constexpr int cpy_nb = ggml_cuda_get_max_cpy_bytes();
+     constexpr int cpy_ne = cpy_nb / 4;
+ 
+@@ -400,6 +400,7 @@ static __device__ __forceinline__ void flash_attn_tile_load_tile(
+             const int i = i0 + threadIdx.y*stride_i + (stride_j == warp_size ? 0 : threadIdx.x / stride_j);
+ 
+             if (i0 + nwarps*stride_i <= I || i < I) {
++                const int row = use_rows && (!oob_check || i < i_sup) ? rows[i] : i;
+ #pragma unroll
+                 for (int j0 = j0_start; j0 < j0_stop; j0 += stride_j) {
+                     const int j = j0*cpy_ne + (stride_j == warp_size ? threadIdx.x : threadIdx.x % stride_j)*cpy_ne;
+@@ -407,7 +408,7 @@ static __device__ __forceinline__ void flash_attn_tile_load_tile(
+                     const __align__(16) half2 zero[cpy_ne] = {{0.0f, 0.0f}};
+                     ggml_cuda_memcpy_1<cpy_nb>(
+                         tile_KV + i*(J/2 + J_padding) + j,
+-                        !oob_check || i < i_sup ? KV + i*stride_KV + j : zero);
++                        (!oob_check || i < i_sup) && (!use_rows || row >= 0) ? KV + int64_t(row)*stride_KV + j : zero);
+                 }
+             }
+         }
+@@ -424,9 +425,9 @@ static __device__ __forceinline__ void flash_attn_tile_load_tile(
+     ggml_cuda_unroll<7>{}(load);
+ }
+ 
+-template<int warp_size, int nwarps, int I, int J, int J_padding, bool oob_check>
++template<int warp_size, int nwarps, int I, int J, int J_padding, bool oob_check, bool use_rows>
+ static __device__ __forceinline__ void flash_attn_tile_load_tile(
+-        const half2 * const __restrict__ KV, float * const __restrict__ tile_KV, const int stride_KV, const int i_sup) {
++        const half2 * const __restrict__ KV, float * const __restrict__ tile_KV, const int stride_KV, const int i_sup, const int * rows) {
+     constexpr int cpy_nb = ggml_cuda_get_max_cpy_bytes();
+     constexpr int cpy_ne = cpy_nb / 4;
+ 
+@@ -450,6 +451,7 @@ static __device__ __forceinline__ void flash_attn_tile_load_tile(
+             const int i = i0 + threadIdx.y*stride_i + (stride_j == warp_size ? 0 : threadIdx.x / stride_j);
+ 
+             if (i0 + nwarps*stride_i <= I || i < I) {
++                const int row = use_rows && (!oob_check || i < i_sup) ? rows[i] : i;
+ #pragma unroll
+                 for (int j0 = j0_start; j0 < j0_stop; j0 += stride_j) {
+                     const int j = j0*(cpy_ne/2) + (stride_j == warp_size ? threadIdx.x : threadIdx.x % stride_j)*(cpy_ne/2);
+@@ -457,7 +459,7 @@ static __device__ __forceinline__ void flash_attn_tile_load_tile(
+                     const half2 zero[cpy_ne/2] = {{0.0f, 0.0f}};
+                     __align__(16) half2 tmp_h2[cpy_ne/2];
+                     ggml_cuda_memcpy_1<sizeof(tmp_h2)>(
+-                        tmp_h2, !oob_check || i < i_sup ? KV + i*stride_KV + j : zero);
++                        tmp_h2, (!oob_check || i < i_sup) && (!use_rows || row >= 0) ? KV + int64_t(row)*stride_KV + j : zero);
+ 
+                     __align__(16) float2 tmp_f2[cpy_ne/2];
+ #pragma unroll
+@@ -481,16 +483,15 @@ static __device__ __forceinline__ void flash_attn_tile_load_tile(
+ 
+ // Function that performs a single iteration in for the KQ matrix multiplication:
+ template <int warp_size, int nwarps, int ncols1, int ncols2, int DKQ, int nbatch_fa, int nbatch_K,
+-    bool use_logit_softcap, bool oob_check, typename T_vec_dot>
++    bool use_logit_softcap, bool oob_check, bool use_rows, typename T_vec_dot>
+ static __device__ __forceinline__ void flash_attn_tile_iter_KQ(
+         T_vec_dot   * const Q_tmp,
+         const half2 * const __restrict__ K_h2,
+         T_vec_dot   * const KV_tmp,
+         const int stride_K2,
+-        const int k_VKQ_0,
+         const int k_VKQ_sup,
+         const int k_KQ_0,
+-        float * KQ_acc) {
++        float * KQ_acc, const int * rows) {
+     constexpr int cpy_nb = ggml_cuda_get_max_cpy_bytes();
+     constexpr int cpy_ne = cpy_nb / 4;
+ 
+@@ -498,8 +499,8 @@ static __device__ __forceinline__ void flash_attn_tile_iter_KQ(
+     constexpr int cpw   = ncols > nwarps ? ncols/nwarps : 1; // Q columns per warp
+     constexpr int np    = nwarps > ncols ? nwarps/ncols : 1; // number of parallel warps per Q column
+ 
+-    flash_attn_tile_load_tile<warp_size, nwarps, nbatch_fa, nbatch_K, cpy_ne, oob_check>
+-        (K_h2 + int64_t(k_VKQ_0)*stride_K2 + k_KQ_0/2, KV_tmp, stride_K2, k_VKQ_sup);
++    flash_attn_tile_load_tile<warp_size, nwarps, nbatch_fa, nbatch_K, cpy_ne, oob_check, use_rows>
++        (K_h2 + k_KQ_0/2, KV_tmp, stride_K2, k_VKQ_sup, rows);
+     __syncthreads();
+ 
+ #ifdef FAST_FP16_AVAILABLE
+@@ -556,7 +557,7 @@ static __device__ __forceinline__ void flash_attn_tile_iter_KQ(
+ 
+ // Function that performs a single iteration of the main loop over up to nbatch_fa tokens.
+ template <int warp_size, int nwarps, int ncols1, int ncols2, int DKQ, int DV, int nbatch_fa, int nbatch_K,
+-    bool use_logit_softcap, bool oob_check, typename T_vec_dot, typename T_KQ, typename T_acc>
++    bool use_logit_softcap, bool oob_check, bool use_rows, bool indexed_bias, typename T_vec_dot, typename T_KQ, typename T_acc>
+ static __device__ __forceinline__ void flash_attn_tile_iter(
+         T_vec_dot * const Q_tmp,
+         const half2 * const __restrict__ K_h2,
+@@ -575,7 +576,8 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
+         T_acc * const VKQ,
+         const int k_VKQ_0,
+         const int k_VKQ_max,
+-        const int col_Q_0) {
++        const int col_Q_0,
++        const fattn_indexed_bias bias, const int * rows) {
+     constexpr int cpy_nb = ggml_cuda_get_max_cpy_bytes();
+     constexpr int cpy_ne = cpy_nb / 4;
+ 
+@@ -594,6 +596,9 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
+ #endif // FAST_FP16_AVAILABLE
+     static_assert(cpw % KQ_cs == 0, "bad KQ_cs");
+     const int k_VKQ_sup = k_VKQ_max - k_VKQ_0; // k supremum, only smaller k values have valid KV data
++    const half2 * K_tile = use_rows ? K_h2 : K_h2 + int64_t(k_VKQ_0)*stride_K2;
++    const half2 * V_tile = use_rows ? V_h2 : V_h2 + int64_t(k_VKQ_0)*stride_V2;
++    const int * tile_rows = use_rows ? rows + k_VKQ_0 : nullptr;
+ 
+     float KQ_max_new[cpw];
+ #pragma unroll
+@@ -607,13 +612,13 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
+     constexpr int nbatch_K_last = DKQ % nbatch_K;
+ #pragma unroll
+     for (int k_KQ_0 = 0; k_KQ_0 < DKQ - nbatch_K_last; k_KQ_0 += nbatch_K) {
+-        flash_attn_tile_iter_KQ<warp_size, nwarps, ncols1, ncols2, DKQ, nbatch_fa, nbatch_K, use_logit_softcap, oob_check>(
+-            Q_tmp, K_h2, KV_tmp, stride_K2, k_VKQ_0, k_VKQ_sup, k_KQ_0, KQ_acc);
++        flash_attn_tile_iter_KQ<warp_size, nwarps, ncols1, ncols2, DKQ, nbatch_fa, nbatch_K, use_logit_softcap, oob_check, use_rows>(
++            Q_tmp, K_tile, KV_tmp, stride_K2, k_VKQ_sup, k_KQ_0, KQ_acc, tile_rows);
+     }
+     if (nbatch_K_last > 0) {
+         constexpr int k_KQ_0 = DKQ - nbatch_K_last;
+-        flash_attn_tile_iter_KQ<warp_size, nwarps, ncols1, ncols2, DKQ, nbatch_fa, nbatch_K_last, use_logit_softcap, oob_check>(
+-            Q_tmp, K_h2, KV_tmp, stride_K2, k_VKQ_0, k_VKQ_sup, k_KQ_0, KQ_acc);
++        flash_attn_tile_iter_KQ<warp_size, nwarps, ncols1, ncols2, DKQ, nbatch_fa, nbatch_K_last, use_logit_softcap, oob_check, use_rows>(
++            Q_tmp, K_tile, KV_tmp, stride_K2, k_VKQ_sup, k_KQ_0, KQ_acc, tile_rows);
+     }
+ 
+     // Apply logit softcap + mask, update KQ_max:
+@@ -636,8 +641,14 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
+             }
+ 
+             if (!oob_check || i_KQ < k_VKQ_sup) {
+-                KQ_acc[(i_KQ_0/(np*warp_size))*cpw + jc0] += (ncols2 > 1 || mask) ?
+-                    slope*__half2float(mask[j*stride_mask + k_VKQ_0 + i_KQ]) : 0.0f;
++                const int k = k_VKQ_0 + i_KQ;
++                if (ncols2 > 1 || mask) {
++                    half m = mask[int64_t(j)*stride_mask + k];
++                    if constexpr (indexed_bias) {
++                        m = bias.add(m, j, k);
++                    }
++                    KQ_acc[(i_KQ_0/(np*warp_size))*cpw + jc0] += slope*__half2float(m);
++                }
+ 
+                 KQ_max_new[jc0] = fmaxf(KQ_max_new[jc0], KQ_acc[(i_KQ_0/(np*warp_size))*cpw + jc0] + FATTN_KQ_MAX_OFFSET);
+             }
+@@ -718,8 +729,8 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
+     static_assert(nbatch_V % np == 0, "bad nbatch_V");
+ #pragma unroll
+     for (int k0 = 0; k0 < nbatch_fa; k0 += nbatch_V) {
+-        flash_attn_tile_load_tile<warp_size, nwarps, nbatch_V, DV, 0, oob_check>
+-            (V_h2 + int64_t(k_VKQ_0 + k0)*stride_V2, KV_tmp, stride_V2, k_VKQ_sup - k0);
++        flash_attn_tile_load_tile<warp_size, nwarps, nbatch_V, DV, 0, oob_check, use_rows>
++            (use_rows ? V_tile : V_tile + int64_t(k0)*stride_V2, KV_tmp, stride_V2, k_VKQ_sup - k0, use_rows ? tile_rows + k0 : nullptr);
+         __syncthreads();
+ 
+ #ifdef FAST_FP16_AVAILABLE
+@@ -788,7 +799,7 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
+     }
+ }
+ 
+-template<int DKQ, int DV, int ncols1, int ncols2, bool use_logit_softcap> // D == head size
++template<int DKQ, int DV, int ncols1, int ncols2, bool use_logit_softcap, bool indexed_bias, bool use_rows> // D == head size
+ __launch_bounds__(ggml_cuda_fattn_tile_get_nthreads(DKQ, DV, ncols1*ncols2), ggml_cuda_fattn_tile_get_occupancy(DKQ, DV, ncols1*ncols2))
+ static __global__ void flash_attn_tile(
+         const char * Q_ptr,
+@@ -812,7 +823,8 @@ static __global__ void flash_attn_tile(
+                             const int32_t nb11, const int32_t nb12, const int64_t nb13,
+                             const int32_t nb21, const int32_t nb22, const int64_t nb23,
+                             const int32_t ne31, const int32_t ne32, const int32_t ne33,
+-                            const int32_t nb31, const int64_t nb32, const int64_t nb33) {
++                            const int32_t nb31, const int64_t nb32, const int64_t nb33,
++        const fattn_indexed_bias bias) {
+ #ifdef FLASH_ATTN_AVAILABLE
+     const char * GGML_CUDA_RESTRICT Q        = Q_ptr;
+     const char * GGML_CUDA_RESTRICT K        = K_ptr;
+@@ -822,7 +834,6 @@ static __global__ void flash_attn_tile(
+     const int  * GGML_CUDA_RESTRICT KV_max   = KV_max_ptr;
+     float      * GGML_CUDA_RESTRICT dst      = dst_ptr;
+     float2     * GGML_CUDA_RESTRICT dst_meta = dst_meta_ptr;
+-    GGML_UNUSED(KV_rows_ptr);
+ 
+     // Skip unused kernel variants for faster compilation:
+ 
+@@ -853,7 +864,9 @@ static __global__ void flash_attn_tile(
+     const int col_Q_0 = blockIdx.x * ncols1; // Index of the first Q column for this CUDA block to work on.
+ 
+     const int sequence = blockIdx.z / (ne02/ncols2);
++    const int * rows = use_rows ? KV_rows_ptr + int64_t(sequence)*ne11 : nullptr;
+     const int head0 = blockIdx.z*ncols2 - sequence*ne02; // == blockIdx.z % (ne02/ncols2)
++    const auto head_bias = indexed_bias ? bias.for_head(int64_t(sequence)*ne01.z, head0) : bias;
+     const int gqa_ratio = ne02 / ne12; // With grouped query attention there are > 1 Q matrices per K, V matrix.
+     const float * Q_f  = (const float *) (Q + nb03*sequence + nb02* head0);
+     const half2 * K_h2 = (const half2 *) (K + nb13*sequence + nb12*(head0 / gqa_ratio));
+@@ -959,24 +972,24 @@ static __global__ void flash_attn_tile(
+         int k_VKQ_0 = blockIdx.y*nbatch_fa;
+         while (k_VKQ_0 <= k_VKQ_max - nbatch_fa) {
+             constexpr bool oob_check = false;
+-            flash_attn_tile_iter<warp_size, nwarps, ncols1, ncols2, DKQ, DV, nbatch_fa, nbatch_K, use_logit_softcap, oob_check>
++            flash_attn_tile_iter<warp_size, nwarps, ncols1, ncols2, DKQ, DV, nbatch_fa, nbatch_K, use_logit_softcap, oob_check, use_rows, indexed_bias>
+                 (Q_tmp, K_h2, V_h2, maskh, ne01, logit_softcap, slope, KQ, KV_tmp,
+-                stride_K2, stride_V2, stride_mask, KQ_max, KQ_sum, VKQ, k_VKQ_0, k_VKQ_max, col_Q_0);
++                stride_K2, stride_V2, stride_mask, KQ_max, KQ_sum, VKQ, k_VKQ_0, k_VKQ_max, col_Q_0, head_bias, rows);
+             k_VKQ_0 += gridDim.y*nbatch_fa;
+         }
+         if (k_VKQ_0 < k_VKQ_max) {
+             constexpr bool oob_check = true;
+-            flash_attn_tile_iter<warp_size, nwarps, ncols1, ncols2, DKQ, DV, nbatch_fa, nbatch_K, use_logit_softcap, oob_check>
++            flash_attn_tile_iter<warp_size, nwarps, ncols1, ncols2, DKQ, DV, nbatch_fa, nbatch_K, use_logit_softcap, oob_check, use_rows, indexed_bias>
+                 (Q_tmp, K_h2, V_h2, maskh, ne01, logit_softcap, slope, KQ, KV_tmp,
+-                stride_K2, stride_V2, stride_mask, KQ_max, KQ_sum, VKQ, k_VKQ_0, k_VKQ_max, col_Q_0);
++                stride_K2, stride_V2, stride_mask, KQ_max, KQ_sum, VKQ, k_VKQ_0, k_VKQ_max, col_Q_0, head_bias, rows);
+         }
+     } else {
+         // Branch without out-of-bounds checks.
+         for (int k_VKQ_0 = blockIdx.y*nbatch_fa; k_VKQ_0 < k_VKQ_max; k_VKQ_0 += gridDim.y*nbatch_fa) {
+             constexpr bool oob_check = false;
+-            flash_attn_tile_iter<warp_size, nwarps, ncols1, ncols2, DKQ, DV, nbatch_fa, nbatch_K, use_logit_softcap, oob_check>
++            flash_attn_tile_iter<warp_size, nwarps, ncols1, ncols2, DKQ, DV, nbatch_fa, nbatch_K, use_logit_softcap, oob_check, use_rows, indexed_bias>
+                 (Q_tmp, K_h2, V_h2, maskh, ne01, logit_softcap, slope, KQ, KV_tmp,
+-                stride_K2, stride_V2, stride_mask, KQ_max, KQ_sum, VKQ, k_VKQ_0, k_VKQ_max, col_Q_0);
++                stride_K2, stride_V2, stride_mask, KQ_max, KQ_sum, VKQ, k_VKQ_0, k_VKQ_max, col_Q_0, head_bias, rows);
+         }
+     }
+ 
+@@ -1147,7 +1160,7 @@ static __global__ void flash_attn_tile(
+ #endif // FLASH_ATTN_AVAILABLE
+ }
+ 
+-template <int DKQ, int DV, int ncols2, bool use_logit_softcap>
++template <int DKQ, int DV, int ncols2, bool use_logit_softcap, bool indexed_bias = false, bool use_rows = false>
+ static void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     const ggml_tensor * Q = dst->src[0];
+ 
+@@ -1163,7 +1176,7 @@ static void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggm
+             constexpr int cols_per_block = 64;
+             const int nwarps    = ggml_cuda_fattn_tile_get_nthreads (DKQ, DV, cols_per_block, cc) / warp_size;
+             const int nbatch_fa = ggml_cuda_fattn_tile_get_nbatch_fa(DKQ, DV, cols_per_block, cc);
+-            fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap>;
++            fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap, indexed_bias, use_rows>;
+             launch_fattn<DV, cols_per_block/ncols2, ncols2>
+                 (ctx, dst, fattn_kernel, nwarps, nbytes_shared, nbatch_fa, true, true, false, false, warp_size);
+             return;
+@@ -1179,7 +1192,7 @@ static void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggm
+             constexpr int cols_per_block = 32;
+             const int nwarps    = ggml_cuda_fattn_tile_get_nthreads (DKQ, DV, cols_per_block, cc) / warp_size;
+             const int nbatch_fa = ggml_cuda_fattn_tile_get_nbatch_fa(DKQ, DV, cols_per_block, cc);
+-            fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap>;
++            fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap, indexed_bias, use_rows>;
+             launch_fattn<DV, cols_per_block/ncols2, ncols2>
+                 (ctx, dst, fattn_kernel, nwarps, nbytes_shared, nbatch_fa, true, true, false, false, warp_size);
+             return;
+@@ -1191,7 +1204,7 @@ static void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggm
+             constexpr int cols_per_block = 16;
+             const int nwarps    = ggml_cuda_fattn_tile_get_nthreads (DKQ, DV, cols_per_block, cc) / warp_size;
+             const int nbatch_fa = ggml_cuda_fattn_tile_get_nbatch_fa(DKQ, DV, cols_per_block, cc);
+-            fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap>;
++            fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap, indexed_bias, use_rows>;
+             launch_fattn<DV, cols_per_block/ncols2, ncols2>
+                 (ctx, dst, fattn_kernel, nwarps, nbytes_shared, nbatch_fa, true, true, false, false, warp_size);
+             return;
+@@ -1203,7 +1216,7 @@ static void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggm
+             constexpr int cols_per_block = 8;
+             const int nwarps    = ggml_cuda_fattn_tile_get_nthreads (DKQ, DV, cols_per_block, cc) / warp_size;
+             const int nbatch_fa = ggml_cuda_fattn_tile_get_nbatch_fa(DKQ, DV, cols_per_block, cc);
+-            fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap>;
++            fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap, indexed_bias, use_rows>;
+             launch_fattn<DV, cols_per_block/ncols2, ncols2>
+                 (ctx, dst, fattn_kernel, nwarps, nbytes_shared, nbatch_fa, true, true, false, false, warp_size);
+             return;
+@@ -1215,7 +1228,7 @@ static void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggm
+             constexpr int cols_per_block = 4;
+             const int nwarps    = ggml_cuda_fattn_tile_get_nthreads (DKQ, DV, cols_per_block, cc) / warp_size;
+             const int nbatch_fa = ggml_cuda_fattn_tile_get_nbatch_fa(DKQ, DV, cols_per_block, cc);
+-            fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap>;
++            fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap, indexed_bias, use_rows>;
+             launch_fattn<DV, cols_per_block/ncols2, ncols2>
+                 (ctx, dst, fattn_kernel, nwarps, nbytes_shared, nbatch_fa, true, true, false, false, warp_size);
+             return;
+@@ -1226,7 +1239,7 @@ static void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggm
+         constexpr int cols_per_block = 2;
+         const int nwarps    = ggml_cuda_fattn_tile_get_nthreads (DKQ, DV, cols_per_block, cc) / warp_size;
+         const int nbatch_fa = ggml_cuda_fattn_tile_get_nbatch_fa(DKQ, DV, cols_per_block, cc);
+-        fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap>;
++        fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap, indexed_bias, use_rows>;
+         launch_fattn<DV, cols_per_block/ncols2, ncols2>
+             (ctx, dst, fattn_kernel, nwarps, nbytes_shared, nbatch_fa, true, true, false, false, warp_size);
+         return;
+@@ -1255,6 +1268,17 @@ static void launch_fattn_tile_switch_ncols2(ggml_backend_cuda_context & ctx, ggm
+     // a mask with a head dimension is not shared by the Q heads of a K/V head
+     const bool use_gqa_opt = mask && mask->ne[2] == 1 && max_bias == 0.0f && Q->ne[1] <= gqa_limit && K->ne[1] % FATTN_KQ_STRIDE == 0;
+ 
++    if constexpr (DKQ == 64 || DKQ == 128) {
++        if (dst->src[6]) {
++            if (dst->src[5]) {
++                launch_fattn_tile_switch_ncols1<DKQ, DV, 1, use_logit_softcap, true, true>(ctx, dst);
++            } else {
++                launch_fattn_tile_switch_ncols1<DKQ, DV, 1, use_logit_softcap, true, false>(ctx, dst);
++            }
++            return;
++        }
++    }
++
+     if constexpr (DKQ == 320) {
+         // This branch is only used for Mistral Small 4 which has a GQA ratio of 32.
+         // On AMD, simply use that GQA ratio with 32 columns / block since we always have enough SRAM.
+diff --git a/ggml/src/ggml-cuda/fattn-vec.cuh b/ggml/src/ggml-cuda/fattn-vec.cuh
+index 09a46187..42c0ef1c 100644
+--- a/ggml/src/ggml-cuda/fattn-vec.cuh
++++ b/ggml/src/ggml-cuda/fattn-vec.cuh
+@@ -16,7 +16,7 @@ static constexpr __device__ int ggml_cuda_fattn_vec_get_nthreads_device() {
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wpass-failed"
+ #endif // __clang__
+-template<int D, int ncols, ggml_type type_K, ggml_type type_V, bool use_logit_softcap> // D == head size
++template<int D, int ncols, ggml_type type_K, ggml_type type_V, bool use_logit_softcap, bool indexed_bias = false, bool use_rows = false> // D == head size
+ __launch_bounds__(ggml_cuda_fattn_vec_get_nthreads_device(), 1)
+ static __global__ void flash_attn_ext_vec(
+         const char * Q_ptr,
+@@ -40,7 +40,8 @@ static __global__ void flash_attn_ext_vec(
+                             const int32_t nb11, const int32_t nb12, const int64_t nb13,
+                             const int32_t nb21, const int32_t nb22, const int64_t nb23,
+                             const int32_t ne31, const int32_t ne32, const int32_t ne33,
+-                            const int32_t nb31, const int64_t nb32, const int64_t nb33) {
++                            const int32_t nb31, const int64_t nb32, const int64_t nb33,
++        const fattn_indexed_bias bias) {
+     ggml_cuda_pdl_lc();
+ #ifdef FLASH_ATTN_AVAILABLE
+     const char * GGML_CUDA_RESTRICT Q        = Q_ptr;
+@@ -51,7 +52,6 @@ static __global__ void flash_attn_ext_vec(
+     const int  * GGML_CUDA_RESTRICT KV_max   = KV_max_ptr;
+     float      * GGML_CUDA_RESTRICT dst      = dst_ptr;
+     float2     * GGML_CUDA_RESTRICT dst_meta = dst_meta_ptr;
+-    GGML_UNUSED(KV_rows_ptr);
+ 
+     // Skip unused kernel variants for faster compilation:
+     if (use_logit_softcap && !(D == 128 || D == 256)) {
+@@ -107,6 +107,7 @@ static __global__ void flash_attn_ext_vec(
+ 
+     const int sequence = blockIdx.z / ne02;
+     const int head = blockIdx.z - sequence*ne02;
++    const auto head_bias = indexed_bias ? bias.for_head(int64_t(sequence)*ne01.z, head) : bias;
+     const int gqa_ratio = ne02 / ne12; // With grouped query attention there are > 1 Q matrices per K, V matrix.
+     Q += nb03*sequence + nb02* head              + nb01*ic0;
+     K += nb13*sequence + nb12*(head / gqa_ratio);
+@@ -271,12 +272,15 @@ static __global__ void flash_attn_ext_vec(
+     }
+ 
+     const int k_VKQ_max = KV_max ? KV_max[sequence*gridDim.x + blockIdx.x] : ne11;
+-    K     += blockIdx.y*nthreads * nb11;
+-    V     += blockIdx.y*nthreads * nb21;
++    const int * rows = use_rows ? KV_rows_ptr + int64_t(sequence)*ne11 : nullptr;
++    if constexpr (!use_rows) {
++        K += blockIdx.y*nthreads * nb11;
++        V += blockIdx.y*nthreads * nb21;
++    }
+     maskh += blockIdx.y*nthreads;
+     for (int k_VKQ_0 = blockIdx.y*nthreads; k_VKQ_0 < k_VKQ_max; k_VKQ_0 += gridDim.y*nthreads,
+              // Increment pointers after each loop:
+-             K += gridDim.y*nthreads*nb11, V += gridDim.y*nthreads*nb21, maskh += gridDim.y*nthreads) {
++             K += use_rows ? 0 : gridDim.y*nthreads*nb11, V += use_rows ? 0 : gridDim.y*nthreads*nb21, maskh += gridDim.y*nthreads) {
+ 
+         // Calculate KQ tile and keep track of new maximum KQ values:
+         float KQ_reg[ncols]; // KQ in registers.
+@@ -290,22 +294,24 @@ static __global__ void flash_attn_ext_vec(
+ #pragma unroll
+         for (int i_KQ_0 = 0; i_KQ_0 < nthreads_KQ; ++i_KQ_0) {
+             const int i_KQ = threadIdx.y*WARP_SIZE + (nthreads_KQ == WARP_SIZE ? 0 : (threadIdx.x & ~(nthreads_KQ-1))) + i_KQ_0;
++            const int row = use_rows ? rows[k_VKQ_0 + i_KQ] : i_KQ;
+ 
+ #pragma unroll
+             for (int j = 0; j < ncols; ++j) {
+-                float sum = vec_dot_KQ(K + i_KQ*nb11, Q_reg[j], Q_i32[j], Q_ds[j]);
++                float sum = vec_dot_KQ(K + (use_rows ? int64_t(max(row, 0))*nb11 : i_KQ*nb11), Q_reg[j], Q_i32[j], Q_ds[j]);
+                 sum = warp_reduce_sum<nthreads_KQ>(sum);
+ 
+                 if (use_logit_softcap) {
+                     sum = logit_softcap*tanhf(sum);
+                 }
+ 
+-                if (mask && (ncols == 1 || ic0 + j < int(ne01.z))) {
+-                    sum += slope*__half2float(maskh[j*ne11 + i_KQ]);
++                if constexpr (!indexed_bias) {
++                    if (mask && (ncols == 1 || ic0 + j < int(ne01.z))) {
++                        sum += slope*__half2float(maskh[j*ne11 + i_KQ]);
++                    }
++                    KQ_max_new[j] = fmaxf(KQ_max_new[j], sum + FATTN_KQ_MAX_OFFSET);
+                 }
+ 
+-                KQ_max_new[j] = fmaxf(KQ_max_new[j], sum + FATTN_KQ_MAX_OFFSET);
+-
+                 if ((nthreads_KQ == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_KQ) == uint32_t(i_KQ_0)) {
+                     KQ_reg[j] = sum;
+                 }
+@@ -314,8 +320,14 @@ static __global__ void flash_attn_ext_vec(
+ 
+ #pragma unroll
+         for (int j = 0; j < ncols; ++j) {
++            if constexpr (indexed_bias) {
++                const int k = k_VKQ_0 + tid;
++                const half m = use_rows && rows[k] < 0 ? half(-INFINITY) : head_bias.add(maskh[j*ne11 + tid], ic0 + j, k);
++                KQ_reg[j] += slope*__half2float(m);
++                KQ_max_new[j] = fmaxf(KQ_max[j], KQ_reg[j] + FATTN_KQ_MAX_OFFSET);
++            }
+ #pragma unroll
+-            for (int offset = nthreads_KQ; offset < WARP_SIZE; offset <<= 1) {
++            for (int offset = indexed_bias ? 1 : nthreads_KQ; offset < WARP_SIZE; offset <<= 1) {
+                 KQ_max_new[j] = fmaxf(KQ_max_new[j], ggml_cuda_shfl_xor(KQ_max_new[j], offset, WARP_SIZE));
+             }
+             const float KQ_max_scale = expf(KQ_max[j] - KQ_max_new[j]);
+@@ -345,6 +357,7 @@ static __global__ void flash_attn_ext_vec(
+ #pragma unroll
+         for (int k0 = 0; k0 < WARP_SIZE; k0 += V_cols_per_iter) {
+             const int k = threadIdx.y*WARP_SIZE + k0 + (nthreads_V == WARP_SIZE ? 0 : threadIdx.x / nthreads_V);
++            const char * V_row = V + (use_rows ? int64_t(max(rows[k_VKQ_0 + k], 0))*nb21 : k*nb21);
+ 
+ #ifdef V_DOT2_F32_F16_AVAILABLE
+             half2 KQ_k[ncols];
+@@ -357,14 +370,14 @@ static __global__ void flash_attn_ext_vec(
+                 half2 tmp[V_rows_per_thread/2];
+                 if constexpr (type_V == GGML_TYPE_BF16) {
+                     float2 tmp_f[V_rows_per_thread/2];
+-                    dequantize_V(V + k*nb21, tmp_f,
++                    dequantize_V(V_row, tmp_f,
+                         2*i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*V_rows_per_thread);
+ #pragma unroll
+                     for (int i_VKQ_1 = 0; i_VKQ_1 < V_rows_per_thread/2; ++i_VKQ_1) {
+                         tmp[i_VKQ_1] = __float22half2_rn(tmp_f[i_VKQ_1]);
+                     }
+                 } else {
+-                    dequantize_V(V + k*nb21, tmp,
++                    dequantize_V(V_row, tmp,
+                         2*i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*V_rows_per_thread);
+                 }
+ #pragma unroll
+@@ -384,7 +397,7 @@ static __global__ void flash_attn_ext_vec(
+ #pragma unroll
+             for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V*V_rows_per_thread/2) {
+                 float2 tmp[V_rows_per_thread/2];
+-                dequantize_V(V + k*nb21, tmp,
++                dequantize_V(V_row, tmp,
+                     2*i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*V_rows_per_thread);
+ #pragma unroll
+                 for (int i_VKQ_1 = 0; i_VKQ_1 < V_rows_per_thread/2; ++i_VKQ_1) {
+@@ -545,7 +558,7 @@ static __global__ void flash_attn_ext_vec(
+               nb11, nb12, nb13,
+               nb21, nb22, nb23,
+               ne31, ne32, ne33,
+-              nb31, nb32, nb33);
++              nb31, nb32, nb33, bias);
+     NO_DEVICE_CODE;
+ #endif // FLASH_ATTN_AVAILABLE
+ }
+@@ -560,6 +573,12 @@ void ggml_cuda_flash_attn_ext_vec_case_impl(ggml_backend_cuda_context & ctx, ggm
+     const int nthreads = ggml_cuda_fattn_vec_get_nthreads_host(cc);
+     const int nwarps   = nthreads / WARP_SIZE;
+     fattn_kernel_t fattn_kernel = flash_attn_ext_vec<D, cols_per_block, type_K, type_V, use_logit_softcap>;
++    if constexpr (cols_per_block == 1 && (D == 64 || D == 128) && !use_logit_softcap) {
++        if (dst->src[6]) {
++            fattn_kernel = dst->src[5] ? flash_attn_ext_vec<D, cols_per_block, type_K, type_V, use_logit_softcap, true, true> :
++                                          flash_attn_ext_vec<D, cols_per_block, type_K, type_V, use_logit_softcap, true, false>;
++        }
++    }
+     const bool need_f16_K = type_K == GGML_TYPE_F16;
+     const bool need_f16_V = type_V == GGML_TYPE_F16;
+     constexpr size_t nbytes_shared = 0;
+diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
+index 10aa5af1..11b8a3e8 100644
+--- a/ggml/src/ggml-cuda/fattn.cu
++++ b/ggml/src/ggml-cuda/fattn.cu
+@@ -669,6 +669,18 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+         return BEST_FATTN_KERNEL_NONE;
+     }
+ 
++    if (ggml_flash_attn_ext_has_indexed_bias(dst)) {
++        const float softcap = ggml_get_op_params_f32(dst, 2);
++        if (Q->ne[0] != 128 && !(Q->ne[0] == 64 && softcap == 0.0f)) {
++            return BEST_FATTN_KERNEL_NONE;
++        }
++        if (softcap == 0.0f && Q->ne[1] == 1 && n_kv % FATTN_KQ_STRIDE == 0 &&
++                ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type)) {
++            return BEST_FATTN_KERNEL_VEC;
++        }
++        return BEST_FATTN_KERNEL_TILE;
++    }
++
+     if (mask && mask->ne[2] != 1) {
+         // the kv_rows mask is compacted per sequence, it has no head dimension
+         if (kv_rows) {
+diff --git a/ggml/src/ggml-et/ggml-et.cpp b/ggml/src/ggml-et/ggml-et.cpp
+index 53e64b32..e575ee78 100644
+--- a/ggml/src/ggml-et/ggml-et.cpp
++++ b/ggml/src/ggml-et/ggml-et.cpp
+@@ -1277,6 +1277,7 @@ static bool ggml_backend_et_device_supports_op(ggml_backend_dev_t dev, const ggm
+             if (op->type == GGML_TYPE_F32 && op->src[0] && op->src[0]->type == GGML_TYPE_F32 && op->src[1] &&
+                 (op->src[1]->type == GGML_TYPE_F32 || op->src[1]->type == GGML_TYPE_F16) && op->src[2] &&
+                 (op->src[2]->type == GGML_TYPE_F32 || op->src[2]->type == GGML_TYPE_F16) && op->src[4] == nullptr && op->src[5] == nullptr &&
++                !ggml_flash_attn_ext_has_indexed_bias(op) &&
+                 ggml_is_contiguous_rows(op) && ggml_is_contiguous_rows(op->src[0])) {
+                 float max_bias      = 0.0f;
+                 float logit_softcap = 0.0f;
+diff --git a/ggml/src/ggml-hexagon/htp-kparams.cpp b/ggml/src/ggml-hexagon/htp-kparams.cpp
+index 6d365b81..4e3c5cb8 100644
+--- a/ggml/src/ggml-hexagon/htp-kparams.cpp
++++ b/ggml/src/ggml-hexagon/htp-kparams.cpp
+@@ -355,8 +355,8 @@ static bool htp_kparams_solve_flash_attn(
+         return false;
+     }
+ 
+-    // K/V row lists (ggml_flash_attn_ext_rows) are not supported
+-    if (op->src[5] != nullptr) {
++    // K/V row lists and indexed bias are not supported
++    if (op->src[5] != nullptr || ggml_flash_attn_ext_has_indexed_bias(op)) {
+         return false;
+     }
+ 
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
+index 2e085453..4de1c2d2 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.m
++++ b/ggml/src/ggml-metal/ggml-metal-device.m
+@@ -1744,6 +1744,9 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
+         case GGML_OP_ROLL:
+             return ggml_is_contiguous(op->src[0]);
+         case GGML_OP_FLASH_ATTN_EXT:
++            if (ggml_flash_attn_ext_has_indexed_bias(op)) {
++                return false;
++            }
+             // K/V row lists (ggml_flash_attn_ext_rows): one list of cache rows per q slice
+             if (op->src[5] != NULL) {
+                 const struct ggml_tensor * kv_rows = op->src[5];
+diff --git a/ggml/src/ggml-opencl/ggml-opencl.cpp b/ggml/src/ggml-opencl/ggml-opencl.cpp
+index d35c6d04..ef9bc9d5 100644
+--- a/ggml/src/ggml-opencl/ggml-opencl.cpp
++++ b/ggml/src/ggml-opencl/ggml-opencl.cpp
+@@ -12569,8 +12569,8 @@ static bool ggml_opencl_supports_op(ggml_backend_dev_t dev, const struct ggml_te
+         case GGML_OP_MEAN:
+             return op->src[0]->type == GGML_TYPE_F32;
+         case GGML_OP_FLASH_ATTN_EXT: {
+-            // K/V row lists (ggml_flash_attn_ext_rows) are not supported
+-            if (op->src[5] != nullptr) {
++            // K/V row lists and indexed bias are not supported
++            if (op->src[5] != nullptr || ggml_flash_attn_ext_has_indexed_bias(op)) {
+                 return false;
+             }
+ #ifdef GGML_OPENCL_USE_ADRENO_KERNELS
+diff --git a/ggml/src/ggml-openvino/ggml-openvino.cpp b/ggml/src/ggml-openvino/ggml-openvino.cpp
+index bd49560d..8325e638 100644
+--- a/ggml/src/ggml-openvino/ggml-openvino.cpp
++++ b/ggml/src/ggml-openvino/ggml-openvino.cpp
+@@ -1905,6 +1905,10 @@ static ggml_openvino_op_support is_op_supported_case(const ggml_tensor * op) {
+             return {false, "FLASH_ATTN_EXT gemma3n pattern on GPU is not supported"};
+         }
+ 
++        if (ggml_flash_attn_ext_has_indexed_bias(op)) {
++            return {false, "FLASH_ATTN_EXT with indexed bias is not supported"};
++        }
++
+         // K/V row lists (ggml_flash_attn_ext_rows) are not supported
+         if (op->src[5] != nullptr) {
+             return {false, "FLASH_ATTN_EXT with K/V row lists is not supported"};
+diff --git a/ggml/src/ggml-rpc/ggml-rpc.cpp b/ggml/src/ggml-rpc/ggml-rpc.cpp
+index e4a84cb0..3ccfa8b9 100644
+--- a/ggml/src/ggml-rpc/ggml-rpc.cpp
++++ b/ggml/src/ggml-rpc/ggml-rpc.cpp
+@@ -3113,9 +3113,8 @@ static ggml_backend_buffer_type_t ggml_backend_rpc_device_get_buffer_type(ggml_b
+ 
+ static bool ggml_backend_rpc_device_supports_op(ggml_backend_dev_t dev, const struct ggml_tensor * op) {
+     GGML_UNUSED(dev);
+-    GGML_UNUSED(op);
+     //TODO: call the remote backend and cache the results
+-    return true;
++    return op->op != GGML_OP_FLASH_ATTN_EXT || !ggml_flash_attn_ext_has_indexed_bias(op);
+ }
+ 
+ static bool ggml_backend_rpc_device_supports_buft(ggml_backend_dev_t dev, ggml_backend_buffer_type_t buft) {
+diff --git a/ggml/src/ggml-sycl/ggml-sycl.cpp b/ggml/src/ggml-sycl/ggml-sycl.cpp
+index 7dda19df..75df12c7 100644
+--- a/ggml/src/ggml-sycl/ggml-sycl.cpp
++++ b/ggml/src/ggml-sycl/ggml-sycl.cpp
+@@ -7741,8 +7741,8 @@ static bool do_ggml_backend_sycl_device_supports_op(ggml_backend_dev_t dev, cons
+         case GGML_OP_SOLVE_TRI:
+             return op->src[0]->ne[0] <= SYCL_SOLVE_TRI_MAX_N && op->src[1]->ne[0] <= SYCL_SOLVE_TRI_MAX_K;
+         case GGML_OP_FLASH_ATTN_EXT:
+-            // K/V row lists (ggml_flash_attn_ext_rows) are not supported
+-            return op->src[5] == nullptr && ggml_sycl_flash_attn_ext_supported(device, op);
++            // K/V row lists and indexed bias are not supported
++            return op->src[5] == nullptr && !ggml_flash_attn_ext_has_indexed_bias(op) && ggml_sycl_flash_attn_ext_supported(device, op);
+         default:
+             return false;
+     }
+diff --git a/ggml/src/ggml-virtgpu/ggml-backend-device.cpp b/ggml/src/ggml-virtgpu/ggml-backend-device.cpp
+index 86df4cc5..a9e9e1b8 100644
+--- a/ggml/src/ggml-virtgpu/ggml-backend-device.cpp
++++ b/ggml/src/ggml-virtgpu/ggml-backend-device.cpp
+@@ -30,6 +30,10 @@ static void ggml_backend_remoting_device_get_memory(ggml_backend_dev_t dev, size
+ }
+ 
+ static bool ggml_backend_remoting_device_supports_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
++    if (op->op == GGML_OP_FLASH_ATTN_EXT && ggml_flash_attn_ext_has_indexed_bias(op)) {
++        return false;
++    }
++
+     if ((op->op == GGML_OP_ROPE || op->op == GGML_OP_ROPE_BACK) &&
+         !ggml_rope_get_truncate(op)) {
+         return false;
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 60cebe49..0711166f 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -16774,8 +16774,7 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
+             }
+         case GGML_OP_FLASH_ATTN_EXT:
+             {
+-                // K/V row lists (ggml_flash_attn_ext_rows) are not supported
+-                if (op->src[5] != nullptr) {
++                if (op->src[5] != nullptr || ggml_flash_attn_ext_has_indexed_bias(op)) {
+                     return false;
+                 }
+                 bool coopmat2 = device->coopmat2;
+diff --git a/ggml/src/ggml-webgpu/ggml-webgpu.cpp b/ggml/src/ggml-webgpu/ggml-webgpu.cpp
+index 88676084..3f1ce0e1 100644
+--- a/ggml/src/ggml-webgpu/ggml-webgpu.cpp
++++ b/ggml/src/ggml-webgpu/ggml-webgpu.cpp
+@@ -5083,8 +5083,9 @@ static bool ggml_backend_webgpu_device_supports_op(ggml_backend_dev_t dev, const
+             {
+                 // conservative support checks for whether the more resource-intensive shader paths
+                 // can be used, to avoid cases where flash_attn is assigned to the CPU later on
+-                // K/V row lists (ggml_flash_attn_ext_rows) are not supported
+-                supports_op = op->src[5] == nullptr && src0->type == GGML_TYPE_F32 &&
++                // K/V row lists and indexed bias are not supported
++                supports_op = op->src[5] == nullptr && !ggml_flash_attn_ext_has_indexed_bias(op) &&
++                              src0->type == GGML_TYPE_F32 &&
+                               (src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_F16 ||
+                                src1->type == GGML_TYPE_Q4_0 || src1->type == GGML_TYPE_Q8_0) &&
+                               (src2->type == GGML_TYPE_F32 || src2->type == GGML_TYPE_F16 ||
+diff --git a/ggml/src/ggml-zdnn/fattn.cpp b/ggml/src/ggml-zdnn/fattn.cpp
+index e6a0c24c..5e74e67a 100644
+--- a/ggml/src/ggml-zdnn/fattn.cpp
++++ b/ggml/src/ggml-zdnn/fattn.cpp
+@@ -21,7 +21,7 @@ bool ggml_zdnn_supports_flash_attn_ext(const ggml_backend_zdnn_device_context *
+     memcpy(&logit_softcap, (const float *) op->op_params + 2, sizeof(float));
+ 
+     // sinks, alibi, softcap, sparse k/v sets and k/v row lists are not implemented
+-    if (op->src[4] != nullptr || op->src[5] != nullptr || max_bias != 0.0f || logit_softcap != 0.0f || ggml_get_op_params_i32(op, 4) != 0) {
++    if (op->src[4] != nullptr || op->src[5] != nullptr || ggml_flash_attn_ext_has_indexed_bias(op) || max_bias != 0.0f || logit_softcap != 0.0f || ggml_get_op_params_i32(op, 4) != 0) {
+         return false;
+     }
+ 
+diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
+index 3389dcd6..652a7c7d 100644
+--- a/ggml/src/ggml.c
++++ b/ggml/src/ggml.c
+@@ -5545,6 +5545,34 @@ void ggml_flash_attn_ext_add_sinks(
+     a->src[4] = sinks;
+ }
+ 
++bool ggml_flash_attn_ext_has_indexed_bias(const struct ggml_tensor * a) {
++    GGML_ASSERT(a->op == GGML_OP_FLASH_ATTN_EXT);
++    return ggml_get_op_params_i32(a, 5) != 0;
++}
++
++void ggml_flash_attn_ext_add_indexed_bias(
++        struct ggml_tensor * a,
++        struct ggml_tensor * table,
++        struct ggml_tensor * indices) {
++    GGML_ASSERT(a->op == GGML_OP_FLASH_ATTN_EXT);
++    GGML_ASSERT((table == NULL) == (indices == NULL));
++    a->src[6] = table;
++    a->src[7] = indices;
++    ggml_set_op_params_i32(a, 5, table != NULL);
++    if (!table) {
++        return;
++    }
++
++    const struct ggml_tensor * q = a->src[0];
++    const struct ggml_tensor * mask = a->src[3];
++    GGML_ASSERT(mask && mask->ne[0] == (a->src[5] ? a->src[5]->ne[0] : a->src[1]->ne[1]) && mask->ne[1] == q->ne[1]);
++    GGML_ASSERT(mask->ne[2] == 1 && mask->ne[3] == q->ne[3]);
++    GGML_ASSERT(table->type == GGML_TYPE_F32 && ggml_is_contiguous(table));
++    GGML_ASSERT(table->ne[1] == q->ne[2] && table->ne[0] > 0 && table->ne[2] == q->ne[1]*q->ne[3] && table->ne[3] == 1);
++    GGML_ASSERT(indices->type == GGML_TYPE_I32 && ggml_is_contiguous(indices) && ggml_is_matrix(indices));
++    GGML_ASSERT(indices->ne[0] == mask->ne[0] && indices->ne[1] == table->ne[2]);
++}
++
+ // ggml_flash_attn_back
+ 
+ struct ggml_tensor * ggml_flash_attn_back(
+diff --git a/gguf-py/gguf/constants.py b/gguf-py/gguf/constants.py
+index 0592f5e0..57852fad 100644
+--- a/gguf-py/gguf/constants.py
++++ b/gguf-py/gguf/constants.py
+@@ -177,6 +177,7 @@ class Keys:
+         SELECTOR_TOP_K                    = "{arch}.selector_top_k"
+         SAMPLE_FROM_ANCHOR                = "{arch}.sample_from_anchor"
+         HAS_CONFIDENCE_HEAD               = "{arch}.has_confidence_head"
++        HAS_MARKOV_CONTEXT                = "{arch}.has_markov_context"
+         NORM_BEFORE_RESIDUAL              = "{arch}.norm_before_residual"
+         NORM_BEFORE_FC                    = "{arch}.norm_before_fc"
+         REALTIME_DELAY_TOKENS             = "{arch}.realtime_delay_tokens"
+@@ -1536,6 +1537,8 @@ class MODEL_TENSOR(IntEnum):
+     DSPARK_CONF_PROJ       = auto()  # confidence head
+     DSPARK_JOINT_PROJ      = auto()  # rnn markov head
+     DSPARK_MASK_EMBD       = auto()  # per-slot mask embeddings
++    DSPARK_MARKOV_CTX_MIX  = auto()  # rnn markov head: target feature mix
++    DSPARK_MARKOV_CTX_NORM = auto()  # rnn markov head: target feature norm
+     ENGRAM_KV              = auto()
+     ENGRAM_GATE            = auto()
+     DFLASH_ATTN_CONV_BASE  = auto()
+@@ -1545,6 +1548,11 @@ class MODEL_TENSOR(IntEnum):
+     DFLASH_SELECTOR_PREV   = auto()
+     DFLASH_SELECTOR_NEXT   = auto()
+     DFLASH_SELECTOR_HIDDEN = auto()
++    DFLASH_CTX_MIX         = auto()  # per-layer target feature mix
++    DFLASH_CTX_NORM        = auto()  # per-layer target feature norm
++    DFLASH_ATTN_K_CTX      = auto()  # per-layer context K projection
++    DFLASH_ATTN_V_CTX      = auto()  # per-layer context V projection
++    DFLASH_ATTN_K_CTX_NORM = auto()
+     LILICORR_TOKEN_PROJ           = auto()
+     LILICORR_PASS_HIDDEN_PROJ     = auto()
+     LILICORR_SLOT_EMBD            = auto()
+@@ -2590,6 +2598,8 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
+     MODEL_TENSOR.DSPARK_CONF_PROJ:          "conf_proj",
+     MODEL_TENSOR.DSPARK_JOINT_PROJ:         "joint_proj",
+     MODEL_TENSOR.DSPARK_MASK_EMBD:          "mask_embd",
++    MODEL_TENSOR.DSPARK_MARKOV_CTX_MIX:     "markov_ctx_mix",
++    MODEL_TENSOR.DSPARK_MARKOV_CTX_NORM:    "markov_ctx_norm",
+     MODEL_TENSOR.ENGRAM_KV:                 "blk.{bid}.engram_kv",
+     MODEL_TENSOR.ENGRAM_GATE:               "blk.{bid}.engram_gate",
+     MODEL_TENSOR.DFLASH_ATTN_CONV_BASE:     "blk.{bid}.attn_conv_base",
+@@ -2599,6 +2609,11 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
+     MODEL_TENSOR.DFLASH_SELECTOR_PREV:      "selector_predecessor",
+     MODEL_TENSOR.DFLASH_SELECTOR_NEXT:      "selector_successor",
+     MODEL_TENSOR.DFLASH_SELECTOR_HIDDEN:    "selector_hidden",
++    MODEL_TENSOR.DFLASH_CTX_MIX:            "blk.{bid}.ctx_mix",
++    MODEL_TENSOR.DFLASH_CTX_NORM:           "blk.{bid}.ctx_norm",
++    MODEL_TENSOR.DFLASH_ATTN_K_CTX:         "blk.{bid}.attn_k_ctx",
++    MODEL_TENSOR.DFLASH_ATTN_V_CTX:         "blk.{bid}.attn_v_ctx",
++    MODEL_TENSOR.DFLASH_ATTN_K_CTX_NORM:    "blk.{bid}.attn_k_ctx_norm",
+     MODEL_TENSOR.LILICORR_TOKEN_PROJ:                   "lilicorr.token_proj",
+     MODEL_TENSOR.LILICORR_PASS_HIDDEN_PROJ:             "lilicorr.pass_hidden_proj",
+     MODEL_TENSOR.LILICORR_SLOT_EMBD:                    "lilicorr.slot_embedding",
+@@ -6461,6 +6476,7 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
+         MODEL_TENSOR.LAYER_OUT_SCALE,
+         MODEL_TENSOR.ROPE_FREQS,
+         MODEL_TENSOR.TOKEN_EMBD,
++        MODEL_TENSOR.TOKEN_EMBD_NORM,
+         MODEL_TENSOR.OUTPUT,
+         MODEL_TENSOR.OUTPUT_NORM,
+         MODEL_TENSOR.ATTN_NORM,
+@@ -6512,6 +6528,8 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
+         MODEL_TENSOR.DSPARK_CONF_PROJ,
+         MODEL_TENSOR.DSPARK_JOINT_PROJ,
+         MODEL_TENSOR.DSPARK_MASK_EMBD,
++        MODEL_TENSOR.DSPARK_MARKOV_CTX_MIX,
++        MODEL_TENSOR.DSPARK_MARKOV_CTX_NORM,
+         MODEL_TENSOR.DFLASH_ATTN_CONV_BASE,
+         MODEL_TENSOR.DFLASH_ATTN_CONV_PROJ,
+         MODEL_TENSOR.DFLASH_FFN_CONV_BASE,
+@@ -6519,6 +6537,11 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
+         MODEL_TENSOR.DFLASH_SELECTOR_PREV,
+         MODEL_TENSOR.DFLASH_SELECTOR_NEXT,
+         MODEL_TENSOR.DFLASH_SELECTOR_HIDDEN,
++        MODEL_TENSOR.DFLASH_CTX_MIX,
++        MODEL_TENSOR.DFLASH_CTX_NORM,
++        MODEL_TENSOR.DFLASH_ATTN_K_CTX,
++        MODEL_TENSOR.DFLASH_ATTN_V_CTX,
++        MODEL_TENSOR.DFLASH_ATTN_K_CTX_NORM,
+         MODEL_TENSOR.LILICORR_TOKEN_PROJ,
+         MODEL_TENSOR.LILICORR_PASS_HIDDEN_PROJ,
+         MODEL_TENSOR.LILICORR_SLOT_EMBD,
+diff --git a/gguf-py/gguf/gguf_writer.py b/gguf-py/gguf/gguf_writer.py
+index 08c8d2f3..900aef61 100644
+--- a/gguf-py/gguf/gguf_writer.py
++++ b/gguf-py/gguf/gguf_writer.py
+@@ -1110,6 +1110,9 @@ class GGUFWriter:
+     def add_has_confidence_head(self, value: bool) -> None:
+         self.add_bool(Keys.LLM.HAS_CONFIDENCE_HEAD.format(arch=self.arch), value)
+ 
++    def add_has_markov_context(self, value: bool) -> None:
++        self.add_bool(Keys.LLM.HAS_MARKOV_CONTEXT.format(arch=self.arch), value)
++
+     def add_target_layers(self, value: Sequence[int]) -> None:
+         self.add_array(Keys.LLM.TARGET_LAYERS.format(arch=self.arch), value)
+ 
+diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
+index cdb1f379..b8eb39fb 100644
+--- a/src/llama-arch.cpp
++++ b/src/llama-arch.cpp
+@@ -913,6 +913,8 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
+     { LLM_TENSOR_DSPARK_CONF_PROJ,                       "conf_proj" },
+     { LLM_TENSOR_DSPARK_JOINT_PROJ,                      "joint_proj" },
+     { LLM_TENSOR_DSPARK_MASK_EMBD,                       "mask_embd" },
++    { LLM_TENSOR_DSPARK_MARKOV_CTX_MIX,                  "markov_ctx_mix" },
++    { LLM_TENSOR_DSPARK_MARKOV_CTX_NORM,                 "markov_ctx_norm" },
+     { LLM_TENSOR_ENGRAM_KV,                              "blk.%d.engram_kv" },
+     { LLM_TENSOR_ENGRAM_GATE,                            "blk.%d.engram_gate" },
+     { LLM_TENSOR_DFLASH_ATTN_CONV_BASE,                  "blk.%d.attn_conv_base" },
+@@ -922,6 +924,11 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
+     { LLM_TENSOR_DFLASH_SELECTOR_PREV,                   "selector_predecessor" },
+     { LLM_TENSOR_DFLASH_SELECTOR_NEXT,                   "selector_successor" },
+     { LLM_TENSOR_DFLASH_SELECTOR_HIDDEN,                 "selector_hidden" },
++    { LLM_TENSOR_DFLASH_CTX_MIX,                         "blk.%d.ctx_mix" },
++    { LLM_TENSOR_DFLASH_CTX_NORM,                        "blk.%d.ctx_norm" },
++    { LLM_TENSOR_DFLASH_ATTN_K_CTX,                      "blk.%d.attn_k_ctx" },
++    { LLM_TENSOR_DFLASH_ATTN_V_CTX,                      "blk.%d.attn_v_ctx" },
++    { LLM_TENSOR_DFLASH_ATTN_K_CTX_NORM,                 "blk.%d.attn_k_ctx_norm" },
+     { LLM_TENSOR_LILICORR_TOKEN_PROJ,                    "lilicorr.token_proj" },
+     { LLM_TENSOR_LILICORR_PASS_HIDDEN_PROJ,              "lilicorr.pass_hidden_proj" },
+     { LLM_TENSOR_LILICORR_SLOT_EMBD,                     "lilicorr.slot_embedding" },
+@@ -1340,6 +1347,8 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
+     {LLM_TENSOR_DSPARK_CONF_PROJ,           {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}},
+     {LLM_TENSOR_DSPARK_JOINT_PROJ,          {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}},
+     {LLM_TENSOR_DSPARK_MASK_EMBD,           {LLM_TENSOR_LAYER_INPUT,     GGML_OP_GET_ROWS}},
++    {LLM_TENSOR_DSPARK_MARKOV_CTX_MIX,      {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_DSPARK_MARKOV_CTX_NORM,     {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL}},
+     {LLM_TENSOR_ENGRAM_KV,                  {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+     {LLM_TENSOR_ENGRAM_GATE,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
+     {LLM_TENSOR_DFLASH_ATTN_CONV_BASE,      {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
+@@ -1349,6 +1358,11 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
+     {LLM_TENSOR_DFLASH_SELECTOR_PREV,       {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_GET_ROWS}},
+     {LLM_TENSOR_DFLASH_SELECTOR_NEXT,       {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_GET_ROWS}},
+     {LLM_TENSOR_DFLASH_SELECTOR_HIDDEN,     {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_DFLASH_CTX_MIX,             {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_DFLASH_CTX_NORM,            {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_DFLASH_ATTN_K_CTX,          {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_DFLASH_ATTN_V_CTX,          {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_DFLASH_ATTN_K_CTX_NORM,     {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
+     {LLM_TENSOR_LILICORR_TOKEN_PROJ,        {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}},
+     {LLM_TENSOR_LILICORR_PASS_HIDDEN_PROJ,  {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}},
+     {LLM_TENSOR_LILICORR_SLOT_EMBD,         {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_ADD}},
+diff --git a/src/llama-arch.h b/src/llama-arch.h
+index 6517a3ea..54c2c8f8 100644
+--- a/src/llama-arch.h
++++ b/src/llama-arch.h
+@@ -918,6 +918,8 @@ enum llm_tensor {
+     LLM_TENSOR_DSPARK_CONF_PROJ,
+     LLM_TENSOR_DSPARK_JOINT_PROJ,
+     LLM_TENSOR_DSPARK_MASK_EMBD,
++    LLM_TENSOR_DSPARK_MARKOV_CTX_MIX,
++    LLM_TENSOR_DSPARK_MARKOV_CTX_NORM,
+     LLM_TENSOR_ENGRAM_KV,
+     LLM_TENSOR_ENGRAM_GATE,
+     LLM_TENSOR_DFLASH_ATTN_CONV_BASE,
+@@ -927,6 +929,11 @@ enum llm_tensor {
+     LLM_TENSOR_DFLASH_SELECTOR_PREV,
+     LLM_TENSOR_DFLASH_SELECTOR_NEXT,
+     LLM_TENSOR_DFLASH_SELECTOR_HIDDEN,
++    LLM_TENSOR_DFLASH_CTX_MIX,
++    LLM_TENSOR_DFLASH_CTX_NORM,
++    LLM_TENSOR_DFLASH_ATTN_K_CTX,
++    LLM_TENSOR_DFLASH_ATTN_V_CTX,
++    LLM_TENSOR_DFLASH_ATTN_K_CTX_NORM,
+     LLM_TENSOR_LILICORR_TOKEN_PROJ,
+     LLM_TENSOR_LILICORR_PASS_HIDDEN_PROJ,
+     LLM_TENSOR_LILICORR_SLOT_EMBD,
+diff --git a/src/llama-batch.cpp b/src/llama-batch.cpp
+index ca3e308f..3391cb49 100644
+--- a/src/llama-batch.cpp
++++ b/src/llama-batch.cpp
+@@ -1219,6 +1219,10 @@ size_t llama_batch_ext_select_n_embd_state(llama_context_type ctx_type, const ll
+     if (hparams.lilicorr_candidate_topk > 0) {
+         return hparams.n_embd_inp();
+     }
++    if (hparams.dspark_f_rnn) {
++        // Inkling2 DSpark rnn head: f_rnn on the anchor row, [uniform | 1/temp] on the draft rows
++        return hparams.n_embd;
++    }
+     return 0;
+ }
+ 
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 1bd3f8d0..6738482c 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -1415,7 +1415,7 @@ void llm_graph_input_mem_hybrid_iswa_rel::set_input(const llama_ubatch * ubatch)
+     }
+ 
+     if (self_rel_pos->buffer) {
+-        attn_ctx->get_base()->set_input_relative_pos(self_rel_pos, ubatch, extent);
++        attn_ctx->get_base()->set_input_relative_pos(self_rel_pos, inp_attn->self_attn_mask.rows, ubatch, extent);
+     }
+ 
+     // swa tensors may not be allocated if there are no SWA attention layers
+@@ -1429,7 +1429,7 @@ void llm_graph_input_mem_hybrid_iswa_rel::set_input(const llama_ubatch * ubatch)
+     }
+ 
+     if (self_rel_pos_swa->buffer) {
+-        attn_ctx->get_swa()->set_input_relative_pos(self_rel_pos_swa, ubatch, extent_swa);
++        attn_ctx->get_swa()->set_input_relative_pos(self_rel_pos_swa, inp_attn->self_attn_mask_swa.rows, ubatch, extent_swa);
+     }
+ 
+     const int64_t n_rs = mctx->get_recr()->get_n_rs();
+@@ -1454,16 +1454,13 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
+ 
+     const auto * attn_ctx = mctx->get_attn();
+ 
+-    // the masks are always dense, see build_inp_mem_hybrid_iswa_rel()
+-
+     // base tensors may not be allocated if there are no non-SWA attention layers
+     if (inp_attn->self_k_idxs && inp_attn->self_k_idxs->buffer) {
+         res &= inp_attn->self_k_idxs->ne[0] == params.ubatch.n_tokens;
+     }
+ 
+-    res &= can_reuse_kq_mask(inp_attn->self_attn_mask.raw, attn_ctx->get_base(), params.ubatch, params.cparams);
++    res &= can_reuse_attn_mask(inp_attn->self_attn_mask, attn_ctx->get_base(), params.ubatch, params.cparams);
+ 
+-    res &= self_rel_pos->ne[0] == attn_ctx->get_base()->get_n_kv();
+     res &= self_rel_pos->ne[1] == params.ubatch.n_tokens;
+ 
+     // swa tensors may not be allocated if there are no SWA attention layers
+@@ -1471,9 +1468,8 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
+         res &= inp_attn->self_k_idxs_swa->ne[0] == params.ubatch.n_tokens;
+     }
+ 
+-    res &= can_reuse_kq_mask(inp_attn->self_attn_mask_swa.raw, attn_ctx->get_swa(), params.ubatch, params.cparams);
++    res &= can_reuse_attn_mask(inp_attn->self_attn_mask_swa, attn_ctx->get_swa(), params.ubatch, params.cparams);
+ 
+-    res &= self_rel_pos_swa->ne[0] == attn_ctx->get_swa()->get_n_kv();
+     res &= self_rel_pos_swa->ne[1] == params.ubatch.n_tokens;
+ 
+     res &= inp_rs->s_copy->ne[0] == mctx->get_recr()->get_n_rs();
+@@ -3114,7 +3110,9 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+          ggml_tensor * v_mla,
+              int64_t   n_kv_max,
+                float   kq_scale,
+-                 int   il) const {
++                 int   il,
++         ggml_tensor * bias_table,
++         ggml_tensor * bias_indices) const {
+     const bool v_trans = v->nb[1] > v->nb[2];
+ 
+     // split the batch into streams if needed
+@@ -3129,6 +3127,21 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+     k = ggml_permute(ctx0, k, 0, 2, 1, 3);
+     v = ggml_permute(ctx0, v, 0, 2, 1, 3);
+ 
++    auto dense_bias_mask = [&]() {
++        ggml_tensor * table = ggml_cont(ctx0, ggml_permute(ctx0, bias_table, 1, 0, 2, 3));
++        ggml_tensor * bias = ggml_get_rows(ctx0, table, bias_indices);
++        bias = ggml_reshape_4d(ctx0, bias, q->ne[2], bias_indices->ne[0], q->ne[1], n_stream);
++        bias = ggml_cont(ctx0, ggml_permute(ctx0, bias, 2, 0, 1, 3));
++        cb(bias, "kq_b", il);
++        ggml_tensor * mask = kq_mask->type == GGML_TYPE_F32 ? kq_mask : ggml_cast(ctx0, kq_mask, GGML_TYPE_F32);
++        mask = ggml_add(ctx0, bias, mask);
++        if (cparams.flash_attn) {
++            mask = ggml_cast(ctx0, mask, GGML_TYPE_F16);
++        }
++        cb(mask, "kq_mask_rel_pos", il);
++        return mask;
++    };
++
+     ggml_tensor * cur;
+ 
+     const bool use_flash_attn = cparams.flash_attn && kq_b == nullptr;
+@@ -3162,6 +3175,23 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+         GGML_ASSERT(n_kv_max >= 0 && n_kv_max <= INT32_MAX);
+         ggml_flash_attn_ext_set_n_kv_max(cur, static_cast<int32_t>(n_kv_max));
+         ggml_prec_set_acc(cur, GGML_PREC_F32);
++        if (bias_table) {
++            ggml_flash_attn_ext_add_indexed_bias(cur, bias_table, bias_indices);
++            const auto dev = model.dev_layer(il);
++            if (!cparams.offload_kqv || !dev || !ggml_backend_dev_supports_op(dev, cur)) {
++                ggml_flash_attn_ext_add_indexed_bias(cur, nullptr, nullptr);
++                cur->src[3] = dense_bias_mask();
++            } else if (kv_rows) {
++                // Looped layers can project Q and the bias on a different device from their KV cache.
++                for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
++                    auto backend = ggml_backend_sched_get_backend(sched, i);
++                    if (ggml_backend_get_device(backend) == dev) {
++                        ggml_backend_sched_set_tensor_backend(sched, cur, backend);
++                        break;
++                    }
++                }
++            }
++        }
+ 
+         if (v_mla) {
+ #if 0
+@@ -3182,6 +3212,9 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+ 
+         cur = ggml_reshape_2d(ctx0, cur, cur->ne[0]*cur->ne[1], cur->ne[2]*cur->ne[3]);
+     } else {
++        if (bias_table) {
++            kq_mask = dense_bias_mask();
++        }
+         ggml_tensor * kq = ggml_mul_mat(ctx0, k, q);
+         cb(kq, "kq", il);
+ 
+@@ -3691,7 +3724,9 @@ static ggml_tensor * build_attn_iswa_impl(
+         ggml_tensor * sinks,
+         ggml_tensor * v_mla,
+             float     kq_scale,
+-            int       il) {
++            int       il,
++        ggml_tensor * bias_table = nullptr,
++        ggml_tensor * bias_indices = nullptr) {
+     ggml_context * ctx0 = gctx.ctx0;
+     ggml_cgraph  * gf   = gctx.gf;
+ 
+@@ -3757,7 +3792,7 @@ static ggml_tensor * build_attn_iswa_impl(
+     ggml_tensor * k = use_kv_cur ? k_cur : mctx_cur->get_k(ctx0, il);
+     ggml_tensor * v = use_kv_cur ? v_cur : mctx_cur->get_v(ctx0, il);
+ 
+-    ggml_tensor * cur = gctx.build_attn_mha(q, k, v, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il);
++    ggml_tensor * cur = gctx.build_attn_mha(q, k, v, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il, bias_table, bias_indices);
+     cur = build_attn_scale_kv_output(ctx0, mctx_cur, cur, il);
+     gctx.cb(cur, "kqv_out", il);
+ 
+@@ -4351,19 +4386,18 @@ llm_graph_input_mem_hybrid_iswa_rel * llm_graph_context::build_inp_mem_hybrid_is
+ 
+     auto inp_attn = std::make_unique<llm_graph_input_attn_kv_iswa>(hparams, cparams, attn_ctx);
+ 
+-    // dense masks: the bias is gathered by the distance to each cell of the K/V view
+     {
+         inp_attn->self_k_idxs = attn_ctx->get_base()->build_input_k_idxs(ctx0, ubatch);
+         inp_attn->self_v_idxs = attn_ctx->get_base()->build_input_v_idxs(ctx0, ubatch);
+ 
+-        inp_attn->self_attn_mask.raw = build_attn_inp_kq_mask(ctx0, attn_ctx->get_base(), ubatch, cparams);
++        inp_attn->self_attn_mask = build_attn_inp_attn_mask(ctx0, attn_ctx->get_base(), ubatch, cparams);
+     }
+ 
+     {
+         inp_attn->self_k_idxs_swa = attn_ctx->get_swa()->build_input_k_idxs(ctx0, ubatch);
+         inp_attn->self_v_idxs_swa = attn_ctx->get_swa()->build_input_v_idxs(ctx0, ubatch);
+ 
+-        inp_attn->self_attn_mask_swa.raw = build_attn_inp_kq_mask(ctx0, attn_ctx->get_swa(), ubatch, cparams);
++        inp_attn->self_attn_mask_swa = build_attn_inp_attn_mask(ctx0, attn_ctx->get_swa(), ubatch, cparams);
+     }
+ 
+     inp_attn->self_k_rot = attn_ctx->get_base()->get_k_rot();
+@@ -4374,11 +4408,11 @@ llm_graph_input_mem_hybrid_iswa_rel * llm_graph_context::build_inp_mem_hybrid_is
+ 
+     auto inp = std::make_unique<llm_graph_input_mem_hybrid_iswa_rel>(cparams, std::move(inp_attn), std::move(inp_rs), mctx_cur, extent, extent_swa);
+ 
+-    inp->self_rel_pos = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, attn_ctx->get_base()->get_n_kv(), ubatch.n_tokens);
++    inp->self_rel_pos = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, inp->get_attn()->self_attn_mask.raw->ne[0], ubatch.n_tokens);
+     ggml_set_input(inp->self_rel_pos);
+     ggml_set_name(inp->self_rel_pos, "attn_inp_rel_pos");
+ 
+-    inp->self_rel_pos_swa = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, attn_ctx->get_swa()->get_n_kv(), ubatch.n_tokens);
++    inp->self_rel_pos_swa = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, inp->get_attn()->self_attn_mask_swa.raw->ne[0], ubatch.n_tokens);
+     ggml_set_input(inp->self_rel_pos_swa);
+     ggml_set_name(inp->self_rel_pos_swa, "attn_inp_rel_pos_swa");
+ 
+@@ -4393,7 +4427,7 @@ ggml_tensor * llm_graph_context::build_attn(
+         ggml_tensor * q_cur,
+         ggml_tensor * k_cur,
+         ggml_tensor * v_cur,
+-        ggml_tensor * kq_b,
++        ggml_tensor * bias_table,
+         ggml_tensor * sinks,
+             float     kq_scale,
+             int       il) const {
+@@ -4403,22 +4437,10 @@ ggml_tensor * llm_graph_context::build_attn(
+ 
+     const auto & attn_mask = is_swa ? inp_attn->self_attn_mask_swa : inp_attn->self_attn_mask;
+ 
+-    // TODO: support kv_rows - fill the distances over the kv_rows cell lists and pass the rows to build_attn_mha,
+-    //       needs a kv_rows flash attention with a per-head mask (CUDA has none)
+-    GGML_ASSERT(attn_mask.rows == nullptr);
+-
+-    // a mask per head, in the dense layout of the input mask, which flash attention takes in F16
+-    ggml_tensor * kq_mask = attn_mask.raw;
+-    if (kq_mask->type != GGML_TYPE_F32) {
+-        kq_mask = ggml_cast(ctx0, kq_mask, GGML_TYPE_F32);
+-    }
+-    kq_mask = ggml_add(ctx0, kq_b, kq_mask);
+-    if (cparams.flash_attn) {
+-        kq_mask = ggml_cast(ctx0, kq_mask, GGML_TYPE_F16);
+-    }
+-    cb(kq_mask, "kq_mask_rel_pos", il);
++    ggml_tensor * indices = is_swa ? inp->self_rel_pos_swa : inp->self_rel_pos;
+ 
+-    return build_attn_iswa_impl(*this, inp_attn, wo, wo_b, wo_s, q_cur, k_cur, v_cur, nullptr, kq_mask, nullptr, sinks, nullptr, kq_scale, il);
++    return build_attn_iswa_impl(*this, inp_attn, wo, wo_b, wo_s, q_cur, k_cur, v_cur, nullptr, attn_mask.raw, attn_mask.rows,
++            sinks, nullptr, kq_scale, il, bias_table, indices);
+ }
+ 
+ void llm_graph_context::build_dense_out(
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index 116b7132..1acf4461 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -774,8 +774,7 @@ public:
+ };
+ 
+ // hybrid iswa memory with a per-head attention bias that depends on the distance from the query to the cell (Inkling)
+-// the KQ masks are always dense (rows == nullptr) and are filled from the same cells as the distances, so that the bias
+-// gathered by distance lines up with the mask
++// The visibility mask and distances use the same cache cell order.
+ class llm_graph_input_mem_hybrid_iswa_rel : public llm_graph_input_i {
+ public:
+     llm_graph_input_mem_hybrid_iswa_rel(
+@@ -1336,7 +1335,9 @@ struct llm_graph_context {
+             ggml_tensor * v_mla,   // [n_embd_head_v_mla, n_embd_head_v, n_head_v]
+                 int64_t   n_kv_max,
+                   float   kq_scale,
+-                    int   il) const;
++                    int   il,
++            ggml_tensor * bias_table = nullptr,
++            ggml_tensor * bias_indices = nullptr) const;
+ 
+     llm_graph_input_attn_no_cache * build_attn_inp_no_cache() const;
+ 
+@@ -1534,7 +1535,7 @@ struct llm_graph_context {
+             uint32_t extent,
+             uint32_t extent_swa) const;
+ 
+-    // kq_b is added to the KQ mask, after the KQ scale
++    // Gather the per-head bias by distance and add it to the visibility mask.
+     ggml_tensor * build_attn(
+             llm_graph_input_mem_hybrid_iswa_rel * inp,
+             ggml_tensor * wo,
+@@ -1543,7 +1544,7 @@ struct llm_graph_context {
+             ggml_tensor * q_cur, // [n_embd_head_q, n_head_q, n_tokens]
+             ggml_tensor * k_cur, // [n_embd_head_k, n_head_k, n_tokens]
+             ggml_tensor * v_cur, // [n_embd_head_v, n_head_v, n_tokens]
+-            ggml_tensor * kq_b,  // [n_kv, n_tokens/n_stream, n_head_q, n_stream]
++            ggml_tensor * bias_table, // [n_bins, n_head_q, n_tokens]
+             ggml_tensor * sinks, // [n_head_q]
+                   float   kq_scale,
+                     int   il) const;
+diff --git a/src/llama-hparams.h b/src/llama-hparams.h
+index 642f9011..b6a373bf 100644
+--- a/src/llama-hparams.h
++++ b/src/llama-hparams.h
+@@ -304,6 +304,7 @@ struct llama_hparams {
+     uint32_t dflash_conv_group_size  = 0;
+     uint32_t dflash_selector_rank    = 0;
+     uint32_t dflash_selector_top_k   = 0;
++    bool     dspark_f_rnn            = false; // rnn markov head reads f_rnn from embd_state
+     uint32_t lilicorr_hidden_size    = 0;
+     uint32_t lilicorr_candidate_topk = 0;
+     uint32_t lilicorr_num_heads      = 0;
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index fbe422a2..06b4a8a4 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -2007,14 +2007,18 @@ bool llama_kv_cache::has_cell_ext() const {
+     return hparams.n_pos_per_embd() > 1 || hparams.ple_n_heads > 0;
+ }
+ 
+-void llama_kv_cache::set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent) const {
++void llama_kv_cache::set_input_relative_pos(ggml_tensor * dst, const ggml_tensor * rows, const llama_ubatch * ubatch, uint32_t extent) const {
+     GGML_ASSERT(dst->type == GGML_TYPE_I32);
+     const int64_t n_kv = dst->ne[0];
++    GGML_ASSERT(!rows || (rows->ne[0] == n_kv && ggml_backend_buffer_is_host(rows->buffer)));
++    const int64_t n_tps = ubatch->n_tokens / (rows ? rows->ne[1] : 1);
+     std::vector<int32_t> data(n_kv * ubatch->n_tokens);
+     for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
+         const auto & cells = v_cells.at(seq_to_stream.at(ubatch->seq_id[i][0]));
++        const int32_t * list = rows ? (const int32_t *) rows->data + (i/n_tps)*n_kv : nullptr;
+         for (int64_t j = 0; j < n_kv; ++j) {
+-            const int64_t distance = cells.is_empty(j) ? -1 : int64_t(ubatch->pos[i]) - cells.pos_get(j);
++            const int64_t cell = list ? list[j] : j;
++            const int64_t distance = cell < 0 || cells.is_empty(cell) ? -1 : int64_t(ubatch->pos[i]) - cells.pos_get(cell);
+             data[i*n_kv + j] = distance >= 0 && distance < extent ? distance : extent;
+         }
+     }
+@@ -3124,8 +3128,8 @@ void llama_kv_cache_context::set_input_pos_bucket(ggml_tensor * dst, const llama
+     kv->set_input_pos_bucket(dst, ubatch);
+ }
+ 
+-void llama_kv_cache_context::set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent) const {
+-    kv->set_input_relative_pos(dst, ubatch, extent);
++void llama_kv_cache_context::set_input_relative_pos(ggml_tensor * dst, const ggml_tensor * rows, const llama_ubatch * ubatch, uint32_t extent) const {
++    kv->set_input_relative_pos(dst, rows, ubatch, extent);
+ }
+ 
+ void llama_kv_cache_context::get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const {
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index 1b40f6fc..1bfccf6a 100644
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -249,7 +249,7 @@ public:
+ 
+     void set_input_attn_mask (const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, bool causal_attn) const;
+     void set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch * ubatch) const;
+-    void set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent) const;
++    void set_input_relative_pos(ggml_tensor * dst, const ggml_tensor * rows, const llama_ubatch * ubatch, uint32_t extent) const;
+ 
+     // true if llama_kv_cell_ext holds information that has to survive a state save/restore
+     bool has_cell_ext() const;
+@@ -454,7 +454,7 @@ public:
+     void set_input_k_shift   (ggml_tensor * dst) const;
+     void set_input_attn_mask (const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, bool causal_attn) const;
+     void set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch * ubatch) const;
+-    void set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent) const;
++    void set_input_relative_pos(ggml_tensor * dst, const ggml_tensor * rows, const llama_ubatch * ubatch, uint32_t extent) const;
+ 
+     // see llama_kv_cache::get_prev_tokens()
+     void get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const;
+diff --git a/src/llama-model.h b/src/llama-model.h
+index eae5c684..c4ac3331 100644
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -424,6 +424,13 @@ struct llama_layer {
+     struct ggml_tensor * dflash_ffn_conv_base  = nullptr;
+     struct ggml_tensor * dflash_ffn_conv_proj  = nullptr;
+ 
++    // per-layer context K/V from mixed target features (Inkling2 DSpark)
++    struct ggml_tensor * dflash_ctx_mix         = nullptr;
++    struct ggml_tensor * dflash_ctx_norm        = nullptr;
++    struct ggml_tensor * dflash_wk_ctx          = nullptr;
++    struct ggml_tensor * dflash_wv_ctx          = nullptr;
++    struct ggml_tensor * dflash_attn_k_ctx_norm = nullptr;
++
+     struct ggml_tensor * lilicorr_attn_norm       = nullptr;
+     struct ggml_tensor * lilicorr_mlp_norm        = nullptr;
+     struct ggml_tensor * lilicorr_attn_in_proj    = nullptr;
+@@ -939,6 +946,9 @@ struct llama_model {
+     struct ggml_tensor * dspark_joint_proj   = nullptr; // rnn markov head
+     struct ggml_tensor * dspark_joint_proj_b = nullptr;
+     struct ggml_tensor * dspark_mask_embd    = nullptr; // per-slot mask embeddings
++    struct ggml_tensor * dspark_markov_w2_b      = nullptr;
++    struct ggml_tensor * dspark_markov_ctx_mix   = nullptr; // rnn markov head: f_rnn from target features
++    struct ggml_tensor * dspark_markov_ctx_norm  = nullptr;
+ 
+     // zaya1
+     struct ggml_tensor * res_scale_in   = nullptr;
+diff --git a/src/models/dflash.cpp b/src/models/dflash.cpp
+index 98a8d1d9..fbc0a63b 100644
+--- a/src/models/dflash.cpp
++++ b/src/models/dflash.cpp
+@@ -41,6 +41,7 @@ void llama_model_dflash::load_arch_hparams(llama_model_loader & ml) {
+     const bool has_lilicorr = ml.get_key(LLM_KV_LILICORR_HIDDEN_SIZE, hparams.lilicorr_hidden_size, false);
+     if (has_markov) {
+         variant = VARIANT_DSPARK;
++        hparams.dspark_f_rnn = ml.get_tensor_meta("markov_ctx_norm.weight") != nullptr;
+     } else if (has_selector) {
+         variant = VARIANT_DFLASH2;
+     } else if (has_lilicorr) {
+@@ -107,12 +108,18 @@ void llama_model_dflash::load_arch_tensors(llama_model_loader &) {
+         case VARIANT_DFLASH:                                       break;
+     }
+ 
+-    fc              = create_tensor(tn(LLM_TENSOR_FC,              "weight"), { n_embd_inp, n_embd }, 0);
++    // drafts with per-layer context K/V (ctx_mix) have no shared fc
++    const int fc_flags = ml->get_tensor_meta("blk.0.ctx_mix.weight") ? TENSOR_NOT_REQUIRED : 0;
++
++    fc              = create_tensor(tn(LLM_TENSOR_FC,              "weight"), { n_embd_inp, n_embd }, fc_flags);
+     fc_s            = create_tensor(tn(LLM_TENSOR_FC,              "scale"),  { 1 }, TENSOR_NOT_REQUIRED);
+     fc_in_s         = create_tensor(tn(LLM_TENSOR_FC,              "input_scale"), { 1 }, TENSOR_NOT_REQUIRED);
+-    output_norm_enc = create_tensor(tn(LLM_TENSOR_ENC_OUTPUT_NORM, "weight"), { n_embd }, 0); // encoder hidden_norm (after fc)
++    output_norm_enc = create_tensor(tn(LLM_TENSOR_ENC_OUTPUT_NORM, "weight"), { n_embd }, fc_flags); // encoder hidden_norm (after fc)
+     output_norm     = create_tensor(tn(LLM_TENSOR_OUTPUT_NORM,    "weight"), { n_embd }, 0); // decoder final norm
+ 
++    // optional: norm of the anchor embedding
++    tok_norm        = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD_NORM, "weight", 0), { n_embd }, TENSOR_NOT_REQUIRED);
++
+     // optional: reduced-vocab drafts ship their own lm head, full-vocab drafts can share the target's via ctx_other
+     // a draft with its own embeddings + head references no target tensors and can run on devices the target does not use (e.g. -devd with a tensor-split target)
+     output   = create_tensor(tn(LLM_TENSOR_OUTPUT,     "weight"), { n_embd, n_vocab_draft }, TENSOR_NOT_REQUIRED);
+@@ -167,6 +174,15 @@ void llama_model_dflash::load_tensors_layers_base() {
+         layer.ffn_gate = create_tensor(tn(LLM_TENSOR_FFN_GATE, "weight", i), { n_embd, n_ff }, 0);
+         layer.ffn_down = create_tensor(tn(LLM_TENSOR_FFN_DOWN, "weight", i), { n_ff, n_embd }, 0);
+         layer.ffn_up   = create_tensor(tn(LLM_TENSOR_FFN_UP,   "weight", i), { n_embd, n_ff }, 0);
++
++        // optional: context K/V from this layer's own mix of the target features
++        layer.dflash_ctx_mix = create_tensor(tn(LLM_TENSOR_DFLASH_CTX_MIX, "weight", i), { (int64_t) target_layer_ids.size() }, TENSOR_NOT_REQUIRED);
++        if (layer.dflash_ctx_mix) {
++            layer.dflash_ctx_norm        = create_tensor(tn(LLM_TENSOR_DFLASH_CTX_NORM,        "weight", i), { n_embd }, 0);
++            layer.dflash_wk_ctx          = create_tensor(tn(LLM_TENSOR_DFLASH_ATTN_K_CTX,      "weight", i), { n_embd, n_embd_k_gqa }, 0);
++            layer.dflash_wv_ctx          = create_tensor(tn(LLM_TENSOR_DFLASH_ATTN_V_CTX,      "weight", i), { n_embd, n_embd_v_gqa }, 0);
++            layer.dflash_attn_k_ctx_norm = create_tensor(tn(LLM_TENSOR_DFLASH_ATTN_K_CTX_NORM, "weight", i), { n_embd_head_k }, 0);
++        }
+     }
+ }
+ 
+@@ -295,8 +311,46 @@ ggml_tensor * llama_model_dflash::graph_base::build_rope(ggml_tensor * cur, ggml
+                 ext_factor, attn_factor, beta_fast, beta_slow);
+ }
+ 
++// write one layer's injected K/V to its (sub-)cache
++void llama_model_dflash::graph_base::store_inject_kv(ggml_tensor * Kcur, ggml_tensor * Vcur, int il) {
++    if (use_iswa) {
++        // route each layer's K/V to its sub-cache: SWA layers -> sliding cache, full -> dense
++        const bool    is_swa = hparams.is_swa(il);
++        const auto  * kv     = is_swa ? inp_attn_iswa->mctx->get_swa() : inp_attn_iswa->mctx->get_base();
++        ggml_tensor * k_idxs = is_swa ? inp_attn_iswa->get_k_idxs_swa() : inp_attn_iswa->get_k_idxs();
++        ggml_tensor * v_idxs = is_swa ? inp_attn_iswa->get_v_idxs_swa() : inp_attn_iswa->get_v_idxs();
++        // rotate K/V into the cache's rotated space
++        ggml_tensor * k_rot  = is_swa ? inp_attn_iswa->self_k_rot_swa[il] : inp_attn_iswa->self_k_rot[il];
++        ggml_tensor * v_rot  = is_swa ? inp_attn_iswa->self_v_rot_swa[il] : inp_attn_iswa->self_v_rot[il];
++        if (k_rot) {
++            Kcur = llama_mul_mat_hadamard(ctx0, Kcur, k_rot);
++        }
++        if (v_rot) {
++            Vcur = llama_mul_mat_hadamard(ctx0, Vcur, v_rot);
++        }
++        ggml_build_forward_expand(gf, kv->cpy_k(ctx0, Kcur, k_idxs, il));
++        ggml_build_forward_expand(gf, kv->cpy_v(ctx0, Vcur, v_idxs, il));
++    } else {
++        // rotate K/V into the cache's rotated space
++        if (inp_attn->self_k_rot[il]) {
++            Kcur = llama_mul_mat_hadamard(ctx0, Kcur, inp_attn->self_k_rot[il]);
++        }
++        if (inp_attn->self_v_rot[il]) {
++            Vcur = llama_mul_mat_hadamard(ctx0, Vcur, inp_attn->self_v_rot[il]);
++        }
++        ggml_build_forward_expand(gf, inp_attn->mctx->cpy_k(ctx0, Kcur, inp_attn->get_k_idxs(), il));
++        ggml_build_forward_expand(gf, inp_attn->mctx->cpy_v(ctx0, Vcur, inp_attn->get_v_idxs(), il));
++    }
++}
++
+ // KV cache injection
+ ggml_tensor * llama_model_dflash::graph_base::build_inject() {
++    // drafts without fc: each layer mixes the raw target features itself
++    if (!model.fc) {
++        build_inject_ctx_mix();
++        return nullptr;
++    }
++
+     ggml_tensor * inp_g = build_inject_inp(*this, model);
+     cb(inp_g, "inp_g_embeddings", -1);
+ 
+@@ -318,34 +372,7 @@ ggml_tensor * llama_model_dflash::graph_base::build_inject() {
+         cb(Kcur, "Kcur_injected", il);
+         cb(Vcur, "Vcur_injected", il);
+ 
+-        if (use_iswa) {
+-            // route each layer's K/V to its sub-cache: SWA layers -> sliding cache, full -> dense
+-            const bool    is_swa = hparams.is_swa(il);
+-            const auto  * kv     = is_swa ? inp_attn_iswa->mctx->get_swa() : inp_attn_iswa->mctx->get_base();
+-            ggml_tensor * k_idxs = is_swa ? inp_attn_iswa->get_k_idxs_swa() : inp_attn_iswa->get_k_idxs();
+-            ggml_tensor * v_idxs = is_swa ? inp_attn_iswa->get_v_idxs_swa() : inp_attn_iswa->get_v_idxs();
+-            // rotate K/V into the cache's rotated space
+-            ggml_tensor * k_rot  = is_swa ? inp_attn_iswa->self_k_rot_swa[il] : inp_attn_iswa->self_k_rot[il];
+-            ggml_tensor * v_rot  = is_swa ? inp_attn_iswa->self_v_rot_swa[il] : inp_attn_iswa->self_v_rot[il];
+-            if (k_rot) {
+-                Kcur = llama_mul_mat_hadamard(ctx0, Kcur, k_rot);
+-            }
+-            if (v_rot) {
+-                Vcur = llama_mul_mat_hadamard(ctx0, Vcur, v_rot);
+-            }
+-            ggml_build_forward_expand(gf, kv->cpy_k(ctx0, Kcur, k_idxs, il));
+-            ggml_build_forward_expand(gf, kv->cpy_v(ctx0, Vcur, v_idxs, il));
+-        } else {
+-            // rotate K/V into the cache's rotated space
+-            if (inp_attn->self_k_rot[il]) {
+-                Kcur = llama_mul_mat_hadamard(ctx0, Kcur, inp_attn->self_k_rot[il]);
+-            }
+-            if (inp_attn->self_v_rot[il]) {
+-                Vcur = llama_mul_mat_hadamard(ctx0, Vcur, inp_attn->self_v_rot[il]);
+-            }
+-            ggml_build_forward_expand(gf, inp_attn->mctx->cpy_k(ctx0, Kcur, inp_attn->get_k_idxs(), il));
+-            ggml_build_forward_expand(gf, inp_attn->mctx->cpy_v(ctx0, Vcur, inp_attn->get_v_idxs(), il));
+-        }
++        store_inject_kv(Kcur, Vcur, il);
+     }
+ 
+     res->t_embd = inp_g;
+@@ -355,6 +382,50 @@ ggml_tensor * llama_model_dflash::graph_base::build_inject() {
+     return inp_g;
+ }
+ 
++// KV cache injection with per-layer context K/V (Inkling2 DSpark): rms_norm(sum_i ctx_mix[i] * target_i) * ctx_norm -> k_ctx / v_ctx
++// also outputs f_rnn (the same mix for the markov head) as h_nextn
++void llama_model_dflash::graph_base::build_inject_ctx_mix() {
++    const int64_t n_embd_inp = hparams.n_embd_inp_enc();
++    const int64_t n_target   = n_embd_inp / n_embd;
++
++    auto inp = std::make_unique<llm_graph_input_embd>(n_embd_inp);
++    ggml_tensor * feats = build_inp_target_features(*this, *inp, n_embd_inp);
++    res->add_input(std::move(inp));
++
++    // [n_target, n_embd, n_tokens]: the mix is a matmul over the target taps
++    feats = ggml_cont(ctx0, ggml_permute(ctx0, ggml_reshape_3d(ctx0, feats, n_embd, n_target, n_tokens), 1, 0, 2, 3));
++    cb(feats, "inp_target_features", -1);
++
++    const auto build_mix = [&](ggml_tensor * mix, ggml_tensor * norm, int il) {
++        ggml_tensor * cur = ggml_reshape_2d(ctx0, ggml_mul_mat(ctx0, mix, feats), n_embd, n_tokens);
++        return build_norm(cur, norm, nullptr, LLM_NORM_RMS, il);
++    };
++
++    // the driver keeps the f_rnn rows of the context positions
++    if (model.dspark_markov_ctx_mix) {
++        res->t_h_nextn = build_mix(model.dspark_markov_ctx_mix, model.dspark_markov_ctx_norm, -1);
++        cb(res->t_h_nextn, "f_rnn", -1);
++        ggml_build_forward_expand(gf, res->t_h_nextn);
++    }
++
++    for (int il = 0; il < n_layer; ++il) {
++        const auto & layer = model.layers[il];
++        GGML_ASSERT(layer.dflash_ctx_mix && "DFlash draft without fc requires per-layer ctx_mix");
++
++        ggml_tensor * cur = build_mix(layer.dflash_ctx_mix, layer.dflash_ctx_norm, il);
++
++        ggml_tensor * Kcur = ggml_reshape_3d(ctx0, build_lora_mm(layer.dflash_wk_ctx, cur), n_embd_head, n_head_kv, n_tokens);
++        ggml_tensor * Vcur = ggml_reshape_3d(ctx0, build_lora_mm(layer.dflash_wv_ctx, cur), n_embd_head, n_head_kv, n_tokens);
++
++        Kcur = build_norm(Kcur, layer.dflash_attn_k_ctx_norm, NULL, LLM_NORM_RMS, il);
++        Kcur = build_rope(Kcur, inp_pos, il);
++        cb(Kcur, "Kcur_injected", il);
++        cb(Vcur, "Vcur_injected", il);
++
++        store_inject_kv(Kcur, Vcur, il);
++    }
++}
++
+ ggml_tensor * llama_model_dflash::graph_base::build_inp_tokens() {
+     ggml_tensor * inp_tokens = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_tokens);
+     ggml_set_input(inp_tokens);
+@@ -367,10 +438,41 @@ ggml_tensor * llama_model_dflash::graph_base::build_inp_tokens() {
+     return inp_tokens;
+ }
+ 
++// DSpark block [anchor, mask_1, ..., mask_k] per sequence: slot k > 0 uses mask row k - 1, the anchor uses its (normed) token embedding
++ggml_tensor * llama_model_dflash::graph_base::build_inp_block(ggml_tensor * inp_tokens) {
++    ggml_tensor * tok_embd = get_tok_embd(*this, model);
++
++    const int64_t n_blocks     = ubatch.n_seqs_unq;
++    const int64_t block_drafts = n_blocks > 0 ? n_tokens / n_blocks : 0;
++
++    if (block_drafts == 0 || n_tokens % n_blocks != 0 || block_drafts > (int64_t) hparams.dflash_block_size) {
++        // not a draft block (e.g. graph reserve)
++        return ggml_get_rows(ctx0, tok_embd, inp_tokens);
++    }
++
++    ggml_tensor * anchors = ggml_view_2d(ctx0, inp_tokens, 1, n_blocks, (size_t) block_drafts * inp_tokens->nb[0], 0);
++    anchors = ggml_get_rows(ctx0, tok_embd, ggml_cont_1d(ctx0, anchors, n_blocks));
++    if (model.tok_norm) {
++        anchors = build_norm(anchors, model.tok_norm, nullptr, LLM_NORM_RMS, -1);
++    }
++
++    ggml_tensor * cur = ggml_reshape_3d(ctx0, anchors, n_embd, 1, n_blocks);
++    if (block_drafts > 1) {
++        ggml_tensor * masks = ggml_view_3d(ctx0, model.dspark_mask_embd, n_embd, block_drafts - 1, 1,
++                model.dspark_mask_embd->nb[1], model.dspark_mask_embd->nb[2], 0);
++        masks = ggml_repeat_4d(ctx0, ggml_cast(ctx0, masks, GGML_TYPE_F32), n_embd, block_drafts - 1, n_blocks, 1);
++        cur = ggml_concat(ctx0, cur, masks, 1);
++    }
++
++    return ggml_reshape_2d(ctx0, cur, n_embd, n_tokens);
++}
++
+ ggml_tensor * llama_model_dflash::graph_base::build_layers(ggml_tensor * inp_tokens) {
+     const float kq_scale = hparams.f_attention_scale != 0.0f ? hparams.f_attention_scale : 1.0f/sqrtf(float(n_embd_head));
+ 
+-    ggml_tensor * inpL = ggml_get_rows(ctx0, get_tok_embd(*this, model), inp_tokens);
++    ggml_tensor * inpL = model.dspark_mask_embd
++        ? build_inp_block(inp_tokens)
++        : ggml_get_rows(ctx0, get_tok_embd(*this, model), inp_tokens);
+     if (hparams.f_embedding_scale != 0.0f) {
+         inpL = ggml_scale(ctx0, inpL, hparams.f_embedding_scale);
+     }
+@@ -482,6 +584,11 @@ ggml_tensor * llama_model_dflash::graph_base::build_logits(ggml_tensor * cur) {
+     const auto [output, output_s] = get_lm_head(*this, model);
+     cur = build_lora_mm(output, cur, output_s);
+ 
++    // a padded lm head (e.g. shared from the target): drop the rows past the vocabulary
++    if (!model.d2t && cur->ne[0] > (int64_t) model.vocab.n_tokens()) {
++        cur = ggml_cont(ctx0, ggml_view_2d(ctx0, cur, model.vocab.n_tokens(), cur->ne[1], cur->nb[1], 0));
++    }
++
+     // DFlash2 feeds these logits to the selector, so they need the target's output
+     // transforms; DFlash1 and DSpark read them through the sampler instead
+     if (model.dflash_selector_hidden) {
+diff --git a/src/models/dspark.cpp b/src/models/dspark.cpp
+index b92c8976..1de18aa1 100644
+--- a/src/models/dspark.cpp
++++ b/src/models/dspark.cpp
+@@ -81,16 +81,30 @@ void llama_model_dflash::load_tensors_dspark(int64_t n_vocab_draft) {
+ 
+     const int64_t dspark_markov_rank = ml->get_tensor_meta("markov_w1.weight")->ne[0];
+ 
+-    dspark_markov_w1   = create_tensor(tn(LLM_TENSOR_DSPARK_MARKOV_W1, "weight"), { dspark_markov_rank, n_vocab }, 0);
++    dspark_markov_w1   = create_tensor(tn(LLM_TENSOR_DSPARK_MARKOV_W1, "weight"), { dspark_markov_rank, std::max<int64_t>(n_vocab, ml->get_tensor_meta("markov_w1.weight")->ne[1]) }, 0);
+     dspark_markov_w2   = create_tensor(tn(LLM_TENSOR_DSPARK_MARKOV_W2, "weight"), { dspark_markov_rank, n_vocab_draft }, 0);
+     dspark_markov_w2_s = create_tensor(tn(LLM_TENSOR_DSPARK_MARKOV_W2, "scale"),  { 1 }, TENSOR_NOT_REQUIRED);
++    dspark_markov_w2_b = create_tensor(tn(LLM_TENSOR_DSPARK_MARKOV_W2, "bias"),   { n_vocab_draft }, TENSOR_NOT_REQUIRED);
+ 
+     dspark_conf_proj   = create_tensor(tn(LLM_TENSOR_DSPARK_CONF_PROJ, "weight"), { n_embd + dspark_markov_rank, 1 }, TENSOR_NOT_REQUIRED);
+     dspark_conf_proj_b = create_tensor(tn(LLM_TENSOR_DSPARK_CONF_PROJ, "bias"),   { 1 },             TENSOR_NOT_REQUIRED);
+ 
+-    dspark_joint_proj   = create_tensor(tn(LLM_TENSOR_DSPARK_JOINT_PROJ, "weight"), { n_embd + 2*dspark_markov_rank, 3*dspark_markov_rank }, TENSOR_NOT_REQUIRED);
++    // f_rnn: the rnn head also reads a mix of the target features of the last committed token
++    const int64_t n_joint = (hparams.dspark_f_rnn ? 2*n_embd : n_embd) + 2*dspark_markov_rank;
++
++    dspark_joint_proj   = create_tensor(tn(LLM_TENSOR_DSPARK_JOINT_PROJ, "weight"), { n_joint, 3*dspark_markov_rank }, TENSOR_NOT_REQUIRED);
+     dspark_joint_proj_b = create_tensor(tn(LLM_TENSOR_DSPARK_JOINT_PROJ, "bias"),   { 3*dspark_markov_rank }, dspark_joint_proj ? 0 : TENSOR_NOT_REQUIRED);
+ 
++    if (hparams.dspark_f_rnn) {
++        dspark_markov_ctx_mix  = create_tensor(tn(LLM_TENSOR_DSPARK_MARKOV_CTX_MIX,  "weight"), { (int64_t) target_layer_ids.size() }, 0);
++        dspark_markov_ctx_norm = create_tensor(tn(LLM_TENSOR_DSPARK_MARKOV_CTX_NORM, "weight"), { n_embd }, 0);
++    }
++
++    // the ML4 backbone loads its own mask_embd
++    if (backbone == BACKBONE_BASE) {
++        dspark_mask_embd = create_tensor(tn(LLM_TENSOR_DSPARK_MASK_EMBD, "weight"), { n_embd, hparams.dflash_block_size - 1 }, TENSOR_NOT_REQUIRED);
++    }
++
+     LLAMA_LOG_INFO("%s: DFlash with DSpark markov head (rank = %lld)\n", __func__, (long long) dspark_markov_rank);
+ }
+ 
+@@ -177,7 +191,12 @@ void llama_model_dflash::load_tensors_layers_mistral_large4() {
+ }
+ 
+ // DSpark (DFlash + Markov & Confidence head): Markov bias on the draft logits, chained per block position
+-static void build_dspark_markov_head(llm_graph_context & g, const llama_model & model, ggml_tensor * tokens, ggml_tensor * hidden = nullptr) {
++// rnn_state: [n_embd, n_tokens] per-token state of the Inkling2 rnn head (see llama_batch_ext_select_n_embd_state)
++//   anchor row: f_rnn, an extra rnn input; draft row i: [uniform | 1/temp | 0...] of its draw
++//   each step draws its token at 1/temp (0: argmax) and packs [token, k, ids, probs] into h_nextn
++// softcap_after_bias: softcap(base + bias) instead of leaving the logits uncapped
++static void build_dspark_markov_head(llm_graph_context & g, const llama_model & model, ggml_tensor * tokens, ggml_tensor * hidden = nullptr,
++        ggml_tensor * rnn_state = nullptr, bool softcap_after_bias = false) {
+     ggml_context * ctx0 = g.ctx0;
+     auto         & res  = g.res;
+ 
+@@ -221,8 +240,66 @@ static void build_dspark_markov_head(llm_graph_context & g, const llama_model &
+     ggml_tensor * prev = ggml_view_2d(ctx0, tokens, 1, n_blocks, token_stride, 0);
+     prev = ggml_cont_1d(ctx0, prev, n_blocks);
+ 
++    const int64_t n_embd = g.hparams.n_embd;
++
++    // n_rows values from offset off of the state at block position i, [n_rows, n_blocks]
++    const auto state_rows = [&](int64_t n_rows, int64_t off, int64_t i) {
++        return ggml_cont(ctx0, ggml_view_2d(ctx0, rnn_state, n_rows, n_blocks, (size_t) block_drafts * rnn_state->nb[1],
++                i*rnn_state->nb[1] + off*ggml_element_size(rnn_state)));
++    };
++
++    ggml_tensor * f_rnn     = nullptr; // [n_embd, n_blocks]
++    ggml_tensor * inv_temp  = nullptr; // [1, n_blocks]
++    ggml_tensor * is_greedy = nullptr; // [1, n_blocks], 1 when inv_temp is 0
++    if (rnn_state) {
++        // the anchor row holds f_rnn, so it cannot be a draft row
++        GGML_ASSERT(!has_conf && !sample_from_anchor && rnn_state->ne[0] == n_embd);
++        f_rnn = state_rows(n_embd, 0, 0);
++        if (block_drafts > i_draft_beg) {
++            inv_temp  = state_rows(1, 1, i_draft_beg);
++            is_greedy = ggml_scale_bias(ctx0, ggml_step(ctx0, inv_temp), -1.0f, 1.0f);
++        }
++    }
++
++    // the draws keep the top n_cand candidates, q of the verifier is their distribution
++    const int64_t n_cand = std::min<int64_t>(64, n_vocab);
++    GGML_ASSERT(!rnn_state || 2 + 2*n_cand <= n_embd);
++
++    // draw the token of block position i from softmax(top_k(col) * inv_temp), like the backend dist sampler
++    // returns [n_embd, n_blocks] packed rows [token, n_cand, ids, probs] and sets the next prev
++    const auto draw = [&](ggml_tensor * col, int64_t i, ggml_tensor *& next) {
++        ggml_tensor * ids   = ggml_top_k(ctx0, col, n_cand); // [n_cand, n_blocks], unordered
++        ggml_tensor * vals  = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, col, 1, n_vocab, n_blocks), ids), n_cand, n_blocks);
++
++        // the top-k order can change between runs, sort by logit so a seed draws the same tokens
++        ggml_tensor * order = ggml_argsort(ctx0, vals, GGML_SORT_ORDER_DESC);
++        ids  = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, ids,  1, n_cand, n_blocks), order), n_cand, n_blocks);
++        vals = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, vals, 1, n_cand, n_blocks), order), n_cand, n_blocks);
++
++        ggml_tensor * probs = ggml_soft_max(ctx0, ggml_mul(ctx0, vals, inv_temp));
++
++        // index of the first candidate whose cumulative probability passes the uniform
++        ggml_tensor * n_over = ggml_sum_rows(ctx0, ggml_step(ctx0, ggml_sub(ctx0, ggml_cumsum(ctx0, probs), state_rows(1, 0, i))));
++        ggml_tensor * idx    = ggml_cast(ctx0, ggml_scale_bias(ctx0, ggml_clamp(ctx0, n_over, 1.0f, (float) n_cand), -1.0f, (float) n_cand), GGML_TYPE_I32);
++
++        ggml_tensor * ids_f  = ggml_cast(ctx0, ids, GGML_TYPE_F32);
++        ggml_tensor * drawn  = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, ids_f, 1, n_cand, n_blocks), idx), 1, n_blocks);
++        ggml_tensor * argmax = ggml_reshape_2d(ctx0, ggml_cast(ctx0, ggml_argmax(ctx0, col), GGML_TYPE_F32), 1, n_blocks);
++
++        // greedy keeps the exact argmax
++        ggml_tensor * tok = ggml_add(ctx0, drawn, ggml_mul(ctx0, is_greedy, ggml_sub(ctx0, argmax, drawn)));
++        next = ggml_cast(ctx0, ggml_reshape_1d(ctx0, tok, n_blocks), GGML_TYPE_I32);
++
++        ggml_tensor * k_col = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, n_blocks), (float) n_cand);
++        ggml_tensor * row   = ggml_concat(ctx0, ggml_concat(ctx0, ggml_concat(ctx0, tok, k_col, 0), ids_f, 0), probs, 0);
++        return ggml_pad(ctx0, row, n_embd - row->ne[0], 0, 0, 0);
++    };
++
++    const float softcap = softcap_after_bias ? g.hparams.f_final_logit_softcapping : 0.0f;
++
+     ggml_tensor * cat      = nullptr;
+     ggml_tensor * cat_conf = nullptr;
++    ggml_tensor * cat_draw = nullptr;
+ 
+     if (!sample_from_anchor) {
+         // bonus anchor slot: pass the logits through unbiased, pad the (unread) confidence column
+@@ -230,11 +307,14 @@ static void build_dspark_markov_head(llm_graph_context & g, const llama_model &
+         if (has_conf) {
+             cat_conf = ggml_sigmoid(ctx0, ggml_view_2d(ctx0, base, 1, n_blocks, base_stride, 0));
+         }
++        if (rnn_state) {
++            cat_draw = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_embd, n_blocks), 0.0f);
++        }
+     }
+ 
+     ggml_tensor * state = nullptr; // [R, n_blocks]
+ 
+-    // TODO: the in-graph chain is greedy (argmax); sampling params affect only the final
++    // TODO: without rnn_state the in-graph chain is greedy (argmax); sampling params affect only the final
+     //       token pick, not the Markov conditioning path
+     for (int64_t i = i_draft_beg; i < block_drafts; ++i) {
+         ggml_tensor * w1_prev = ggml_get_rows(ctx0, w1, prev); // [R, n_blocks]
+@@ -249,6 +329,9 @@ static void build_dspark_markov_head(llm_graph_context & g, const llama_model &
+             ggml_tensor * hidden_i = ggml_view_2d(ctx0, hidden, hidden->ne[0], n_blocks,
+                                                   (size_t) block_drafts * hidden->nb[1], i*hidden->nb[1]);
+             ggml_tensor * joint = ggml_concat(ctx0, ggml_concat(ctx0, state, w1_prev, 0), ggml_cont(ctx0, hidden_i), 0);
++            if (f_rnn) {
++                joint = ggml_concat(ctx0, joint, f_rnn, 0);
++            }
+             joint = ggml_add(ctx0, ggml_mul_mat(ctx0, model.dspark_joint_proj, joint), model.dspark_joint_proj_b); // [3R, n_blocks]
+ 
+             const auto chunk = [&](int64_t k) {
+@@ -263,6 +346,9 @@ static void build_dspark_markov_head(llm_graph_context & g, const llama_model &
+         }
+ 
+         ggml_tensor * bias = g.build_lora_mm(w2, markov, model.dspark_markov_w2_s); // [n_vocab_draft, n_blocks]
++        if (model.dspark_markov_w2_b) {
++            bias = ggml_add(ctx0, bias, model.dspark_markov_w2_b);
++        }
+         if (model.d2t) {
+             // reduced draft vocab: scatter the bias to the target rows (base is -inf on the others)
+             const int64_t n_draft_vocab = bias->ne[0];
+@@ -276,6 +362,9 @@ static void build_dspark_markov_head(llm_graph_context & g, const llama_model &
+         // position i of every block: strided view [n_vocab, n_blocks]
+         ggml_tensor * base_i = ggml_view_2d(ctx0, base, n_vocab, n_blocks, base_stride, i*base->nb[1]);
+         ggml_tensor * col    = ggml_add(ctx0, base_i, bias);
++        if (softcap > 0.0f) {
++            col = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, col, 1.0f/softcap)), softcap);
++        }
+ 
+         cat = cat ? ggml_concat(ctx0, cat, col, 1) : col;
+ 
+@@ -295,11 +384,22 @@ static void build_dspark_markov_head(llm_graph_context & g, const llama_model &
+             cat_conf = cat_conf ? ggml_concat(ctx0, cat_conf, conf, 1) : conf;
+         }
+ 
+-        if (i + 1 < block_drafts) {
++        if (rnn_state) {
++            ggml_tensor * packed = draw(col, i, prev);
++            cat_draw = cat_draw ? ggml_concat(ctx0, cat_draw, packed, 1) : packed;
++        } else if (i + 1 < block_drafts) {
+             prev = ggml_argmax(ctx0, col);
+         }
+     }
+ 
++    if (cat_draw) {
++        // position-major like cat; restore ubatch block-major order
++        ggml_tensor * draws = ggml_reshape_3d(ctx0, cat_draw, n_embd, n_blocks, block_drafts);
++        draws = ggml_cont(ctx0, ggml_permute(ctx0, draws, 0, 2, 1, 3));
++        res->t_h_nextn = ggml_reshape_2d(ctx0, draws, n_embd, n_tok);
++        ggml_build_forward_expand(g.gf, res->t_h_nextn);
++    }
++
+     // cat is position-major; restore ubatch block-major order
+     ggml_tensor * out = ggml_reshape_3d(ctx0, cat, n_vocab, n_blocks, block_drafts);
+     out = ggml_cont(ctx0, ggml_permute(ctx0, out, 0, 2, 1, 3)); // [n_vocab, block_drafts, n_blocks]
+@@ -327,13 +427,39 @@ llama_model_dflash::graph_dspark::graph_dspark(const llm_graph_params & params)
+         return;
+     }
+ 
+-    ggml_tensor * inp_tokens = build_inp_tokens();
+-    ggml_tensor * cur        = build_layers(inp_tokens);
++    // the Inkling2 rnn head state arrives as the state embedding of the block tokens
++    ggml_tensor * inp_tokens = nullptr;
++    ggml_tensor * rnn_state  = nullptr;
++    if (hparams.dspark_f_rnn && ubatch.embd_state) {
++        inp_tokens = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_tokens);
++        ggml_set_input(inp_tokens);
++        res->t_inp_tokens = inp_tokens;
++
++        auto inp = std::make_unique<llm_graph_input_embd_h>(n_embd, n_embd);
++        inp->tokens = inp_tokens;
++        inp->h = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_embd, n_tokens);
++        ggml_set_input(inp->h);
++        rnn_state = inp->h;
++        res->add_input(std::move(inp));
++    } else {
++        inp_tokens = build_inp_tokens();
++    }
++
++    // the whole block shares the mask row of its first query (the anchor)
++    if (model.dspark_mask_embd && use_iswa) {
++        inp_attn_iswa->self_attn_mask_swa.block_uniform = true;
++    }
++
++    ggml_tensor * cur = build_layers(inp_tokens);
+ 
+     build_logits(cur);
+ 
+     // bias the draft logits with the Markov head
+-    build_dspark_markov_head(*this, model, inp_tokens);
++    if (!hparams.dspark_f_rnn) {
++        build_dspark_markov_head(*this, model, inp_tokens);
++    } else if (rnn_state) {
++        build_dspark_markov_head(*this, model, inp_tokens, cur, rnn_state, true);
++    }
+ }
+ 
+ // DSV4 DSpark decoder, dual-mode by batch type (see graph_base):
+diff --git a/src/models/inkling2-loop.cpp b/src/models/inkling2-loop.cpp
+index 8366a119..1b9455b5 100644
+--- a/src/models/inkling2-loop.cpp
++++ b/src/models/inkling2-loop.cpp
+@@ -80,7 +80,12 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
+ 
+     auto * cur = build_inputs();
+     std::vector<ggml_tensor *> blocks;
++
++    // DSpark target features are indexed by layer visit, not by cache slot
++    int visit = 0;
++
+     for (int il = 0; il < start; ++il) {
++        res->t_layer_inp[visit++] = cur;
+         cur = build_layer(il, il, cur, blocks);
+     }
+ 
+@@ -99,6 +104,7 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
+         }
+         for (int ip = start; ip < end; ++ip) {
+             const int il = pass == 0 ? ip : m.n_phys + (pass - 1)*(end - start) + (ip - start);
++            res->t_layer_inp[visit++] = cur;
+             if (pass == 0) {
+                 cur = build_layer(il, ip, cur, blocks);
+                 continue;
+@@ -109,7 +115,9 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
+     }
+ 
+     for (int il = end; il < m.n_phys; ++il) {
++        res->t_layer_inp[visit++] = cur;
+         cur = build_layer(il, il, cur, blocks);
+     }
++    GGML_ASSERT(visit == n_layer);
+     build_output(cur, blocks);
+ }
+diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
+index 45477a69..60c74361 100644
+--- a/src/models/inkling2.cpp
++++ b/src/models/inkling2.cpp
+@@ -250,7 +250,6 @@ ggml_tensor * llama_model_inkling2::graph::control(ggml_tensor * cur, ggml_tenso
+ 
+ ggml_tensor * llama_model_inkling2::graph::build_inputs() {
+     inp  = build_inp_mem_hybrid_iswa_rel(hparams.n_relative_extent, hparams.n_swa);
+-    attn = inp->get_attn();
+     recr = inp->get_recr();
+ 
+     ggml_tensor * inp_pos = build_inp_pos();
+@@ -347,30 +346,18 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
+         cb(Vcur, "Vcur", il);
+         cb(Rcur, "Rcur", il);
+ 
+-        ggml_tensor * rel_pos = is_swa ? inp->self_rel_pos_swa : inp->self_rel_pos;
+-
+-        const int64_t n_stream = (is_swa ? attn->self_attn_mask_swa.raw : attn->self_attn_mask.raw)->ne[3];
+-        const int64_t n_kv     = rel_pos->ne[0];
+-
+         ggml_tensor * sinks = build_lora_mm(layer.attn_sink_proj, inputs[0]);
+ 
+-        // project r on the bias table first, then gather by distance: only the gathered bias is n_kv x n_tokens x n_head
+         ggml_tensor * table = ggml_mul_mat(ctx0, ggml_pad(ctx0, layer.attn_rel_bias, 0, 1, 0, 0), Rcur);
+ 
+         // the sink logit t is per query: exp(s - t)/(1 + sum(exp(s - t))) = exp(s)/(exp(t) + sum(exp(s))), with a zero sink
+         table = ggml_sub(ctx0, table, ggml_reshape_3d(ctx0, sinks, 1, n_head, n_tokens));
+-        table = ggml_cont(ctx0, ggml_permute(ctx0, table, 1, 0, 2, 3));
+-
+-        ggml_tensor * kq_b = ggml_get_rows(ctx0, table, rel_pos);
+-        kq_b = ggml_reshape_4d(ctx0, kq_b, n_head, n_kv, n_tokens/n_stream, n_stream);
+-        kq_b = ggml_cont(ctx0, ggml_permute(ctx0, kq_b, 2, 0, 1, 3));
+-        cb(kq_b, "kq_b", il);
+ 
+         sinks = ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, n_head), 0.0f);
+ 
+         cur = build_attn(inp,
+                 nullptr, nullptr, nullptr,
+-                Qcur, Kcur, Vcur, kq_b, sinks, 1.0f/sqrtf(n_embd_head), il);
++                Qcur, Kcur, Vcur, table, sinks, 1.0f/sqrtf(n_embd_head), il);
+ 
+         cur = ggml_mul(ctx0, cur, ggml_sigmoid(ctx0, build_lora_mm(layer.wqkv_gate, inputs[0])));
+         cur = convolve(build_lora_mm(layer.wo, cur), layer.attn_post_conv, nullptr, state, history, recr, 2*n_embd_k_gqa);
+@@ -422,6 +409,9 @@ void llama_model_inkling2::graph::build_output(ggml_tensor * cur, const std::vec
+     cur = ggml_reshape_2d(ctx0, mix(blocks, cur, model.output_res_query), n_embd, n_tokens);
+     cur = build_norm(cur, model.output_norm, nullptr, LLM_NORM_RMS, -1);
+ 
++    // DSpark target features: the last one is the final norm output of every token
++    res->t_layer_inp[n_layer] = cur;
++
+     if (inp_out_ids) {
+         cur = ggml_get_rows(ctx0, cur, inp_out_ids);
+     }
+@@ -450,6 +440,8 @@ llama_model_inkling2::graph::graph(const llm_graph_params & params) : llm_graph_
+ 
+     std::vector<ggml_tensor *> blocks;
+     for (int il = 0; il < n_layer; ++il) {
++        // DSpark target features: the partial block at the layer input
++        res->t_layer_inp[il] = cur;
+         cur = build_layer(il, il, cur, blocks);
+     }
+ 
+diff --git a/src/models/models.h b/src/models/models.h
+index b12642fb..3cd042b2 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -1643,7 +1643,10 @@ struct llama_model_dflash : public llama_model_base {
+         graph_base(const llm_graph_params & params);
+ 
+         ggml_tensor * build_inject();
++        void          build_inject_ctx_mix();
++        void          store_inject_kv(ggml_tensor * Kcur, ggml_tensor * Vcur, int il);
+         ggml_tensor * build_inp_tokens();
++        ggml_tensor * build_inp_block(ggml_tensor * inp_tokens);
+         ggml_tensor * build_layers(ggml_tensor * inp_tokens);
+         ggml_tensor * build_logits(ggml_tensor * cur);
+         ggml_tensor * build_rope(ggml_tensor * cur, ggml_tensor * pos, int il);
+@@ -2544,7 +2547,6 @@ struct llama_model_inkling2 : public llama_model_base {
+         void build_output(ggml_tensor * cur, const std::vector<ggml_tensor *> & blocks);
+ 
+         llm_graph_input_mem_hybrid_iswa_rel * inp  = nullptr;
+-        llm_graph_input_attn_kv_iswa        * attn = nullptr;
+         llm_graph_input_rs                  * recr = nullptr;
+ 
+         ggml_tensor * inp_out_ids = nullptr;
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 5b997e91..f9dff8bf 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -367,6 +367,7 @@ endif()
+ llama_build(test-backend-ops.cpp LINK ggml Threads::Threads)
+ 
+ llama_build_and_test(test-backend-tensor.cpp LINK ggml)
++llama_build_and_test(test-flash-attn-indexed-bias.cpp LINK ggml)
+ llama_build_and_test(test-sleep.cpp LINK ggml)
+ llama_build_and_test(test-backend-sched.cpp LINK ggml)
+ 
+diff --git a/tests/test-flash-attn-indexed-bias.cpp b/tests/test-flash-attn-indexed-bias.cpp
+new file mode 100644
+index 00000000..048ea026
+--- /dev/null
++++ b/tests/test-flash-attn-indexed-bias.cpp
+@@ -0,0 +1,144 @@
++#include "ggml-alloc.h"
++#include "ggml-backend.h"
++#include "ggml.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <vector>
++
++static void set_kv(ggml_tensor * t, const std::vector<float> & data) {
++    std::vector<uint8_t> bytes(ggml_nbytes(t));
++    ggml_quantize_chunk(t->type, data.data(), bytes.data(), 0, ggml_nrows(t), t->ne[0], nullptr);
++    ggml_backend_tensor_set(t, bytes.data(), 0, bytes.size());
++}
++
++static void test_indexed_bias(ggml_backend_t backend, int width, bool use_rows, int n_query, int cells = 768, ggml_type kv_type = GGML_TYPE_F16) {
++    constexpr int heads = 6, kv_heads = 2, streams = 2, bins = 17;
++    const int cols = use_rows ? std::min(512, cells) : cells;
++
++    ggml_context * ctx = ggml_init({32*ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true});
++    auto * q = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, width, n_query, heads, streams);
++    auto * k = ggml_new_tensor_4d(ctx, kv_type, width, cells, kv_heads, use_rows ? 1 : streams);
++    auto * v = ggml_dup_tensor(ctx, k);
++    auto * mask = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, cols, n_query, 1, streams);
++    auto * rows = use_rows ? ggml_new_tensor_2d(ctx, GGML_TYPE_I32, cols, streams) : nullptr;
++    auto * table = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, bins, heads, n_query*streams);
++    auto * indices = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, cols, n_query*streams);
++    auto * sinks = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, heads);
++    auto * out = ggml_flash_attn_ext_rows(ctx, q, k, v, mask, rows, 1.0f/sqrtf(width), 0, 0);
++    ggml_flash_attn_ext_add_sinks(out, sinks);
++    const bool supports_plain = ggml_backend_supports_op(backend, out);
++    ggml_flash_attn_ext_add_indexed_bias(out, table, indices);
++    GGML_ASSERT(ggml_flash_attn_ext_has_indexed_bias(out));
++    ggml_flash_attn_ext_add_indexed_bias(out, nullptr, nullptr);
++    GGML_ASSERT(!ggml_flash_attn_ext_has_indexed_bias(out) && !out->src[6] && !out->src[7]);
++    GGML_ASSERT(ggml_backend_supports_op(backend, out) == supports_plain);
++    ggml_flash_attn_ext_add_indexed_bias(out, table, indices);
++    ggml_prec_set_acc(out, GGML_PREC_F32);
++
++    if (!ggml_backend_supports_op(backend, out)) {
++        ggml_free(ctx);
++        return;
++    }
++
++    auto * graph = ggml_new_graph(ctx);
++    ggml_build_forward_expand(graph, out);
++    auto * buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
++    GGML_ASSERT(buf);
++    ggml_backend_buffer_clear(buf, 0);
++
++    std::vector<int32_t> row(cols*streams), idx(ggml_nelements(indices));
++    std::vector<ggml_fp16_t> visibility(idx.size());
++    std::vector<float> keys(ggml_nelements(k)), values(ggml_nelements(v));
++    std::vector<float> queries(ggml_nelements(q));
++    float sink_logits[heads];
++    for (int h = 0; h < heads; ++h) {
++        sink_logits[h] = float(2*h - 3);
++    }
++    for (size_t i = 0; i < queries.size(); i += width) {
++        queries[i] = 4.0f;
++    }
++    std::vector<float> biases(ggml_nelements(table)), expected(n_query*streams*heads), output(ggml_nelements(out));
++    for (int s = 0; s < v->ne[3]; ++s) {
++        for (int h = 0; h < kv_heads; ++h) {
++            for (int c = 0; c < cells; ++c) {
++                const float x = float((c + 3*h + 5*s) % 23 - 11)/16;
++                const int offset = ((s*kv_heads + h)*cells + c)*width;
++                std::fill_n(values.data() + offset, width, x);
++                keys[offset] = float((7*c + 2*h + 3*s) % 29 - 14)/4;
++            }
++        }
++    }
++    for (int s = 0; s < streams; ++s) {
++        for (int c = 0; c < cols; ++c) {
++            row[s*cols + c] = use_rows ? (c % 19 == 0 ? -1 : (13*c + 73*s) % cells) : c;
++        }
++        for (int j = 0; j < n_query; ++j) {
++            const int query = s*n_query + j;
++            for (int h = 0; h < heads; ++h) {
++                for (int b = 0; b < bins; ++b) {
++                    biases[(query*heads + h)*bins + b] = float((b*(3 + h) + query) % 13 - 6)/2.9f;
++                }
++                double sum = exp(double(sink_logits[h])), weighted = 0.0;
++                for (int c = 0; c < cols; ++c) {
++                    const int cell = row[s*cols + c];
++                    const int i = query*cols + c;
++                    idx[i] = (c + 3*query) % bins;
++                    const bool visible = (s != 1 || j != 0) && cell >= 0 && (c + j) % 7 != 0;
++                    visibility[i] = ggml_fp32_to_fp16(visible ? 0.25f : -INFINITY);
++                    if (visible) {
++                        const int vk = (use_rows ? 0 : s)*kv_heads + h/(heads/kv_heads);
++                        const double qk = 4.0*keys[(vk*cells + cell)*width]/sqrt(width);
++                        const float m = 0.25f + biases[(query*heads + h)*bins + idx[i]];
++                        const double weight = exp(qk + ggml_fp16_to_fp32(ggml_fp32_to_fp16(m)));
++                        weighted += weight*values[(vk*cells + cell)*width];
++                        sum += weight;
++                    }
++                }
++                expected[query*heads + h] = weighted/sum;
++            }
++        }
++    }
++    ggml_backend_tensor_set(q, queries.data(), 0, ggml_nbytes(q));
++    set_kv(k, keys);
++    set_kv(v, values);
++    ggml_backend_tensor_set(mask, visibility.data(), 0, ggml_nbytes(mask));
++    ggml_backend_tensor_set(table, biases.data(), 0, ggml_nbytes(table));
++    ggml_backend_tensor_set(sinks, sink_logits, 0, sizeof(sink_logits));
++    ggml_backend_tensor_set(indices, idx.data(), 0, ggml_nbytes(indices));
++    if (rows) {
++        ggml_backend_tensor_set(rows, row.data(), 0, ggml_nbytes(rows));
++    }
++    GGML_ASSERT(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS);
++    ggml_backend_tensor_get(out, output.data(), 0, ggml_nbytes(out));
++    float max_error = 0.0f;
++    for (size_t i = 0; i < output.size(); ++i) {
++        GGML_ASSERT(std::isfinite(output[i]));
++        max_error = std::max(max_error, fabsf(output[i] - expected[i/width]));
++    }
++    printf("%s: width=%d, kv=%s, rows=%d, queries=%d, cells=%d, max error=%g\n", ggml_backend_name(backend), width, ggml_type_name(kv_type), use_rows, n_query, cells, max_error);
++    GGML_ASSERT(max_error < 0.001f);
++    ggml_backend_buffer_free(buf);
++    ggml_free(ctx);
++}
++
++int main() {
++    ggml_backend_load_all();
++    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
++        auto dev = ggml_backend_dev_get(i);
++        auto backend = ggml_backend_dev_init(dev, nullptr);
++        GGML_ASSERT(backend);
++        for (int width : {64, 128}) {
++            test_indexed_bias(backend, width, false, 7, 16);
++            test_indexed_bias(backend, width, true, 7, 16);
++            test_indexed_bias(backend, width, false, 1, 768, GGML_TYPE_Q4_0);
++            test_indexed_bias(backend, width, true,  1, 768, GGML_TYPE_Q4_0);
++            for (int n_query : {1, 7, 65}) {
++                test_indexed_bias(backend, width, false, n_query);
++                test_indexed_bias(backend, width, true, n_query);
++            }
++        }
++        ggml_backend_free(backend);
++    }
++}
+diff --git a/tests/test_conversion_fp8.py b/tests/test_conversion_fp8.py
+index e191c8a5..211910ea 100644
+--- a/tests/test_conversion_fp8.py
++++ b/tests/test_conversion_fp8.py
+@@ -20,7 +20,7 @@ from safetensors.torch import save_file
+ 
+ from conversion.base import LazyTorchTensor, gguf
+ from conversion.deepseek import DeepseekV2Model
+-from conversion.inkling2 import Inkling2Model, _E4M3, _E2M1
++from conversion.inkling2 import Inkling2Model, Inkling2DSparkModel, _E4M3, _E2M1
+ from conversion.llama import LlamaModel
+ from conversion.nemotron import NemotronHModel
+ from conversion.phi import PhiMoeModel
+@@ -776,5 +776,103 @@ class TestQwen4ExpPleScale(unittest.TestCase):
+                     np.testing.assert_array_equal(data, values * (0.25 if scaled else 1.))
+ 
+ 
++class TestInkling2DSparkConversion(unittest.TestCase):
++    N_EMBD, N_LAYER, RANK, N_VOCAB, N_VOCAB_UNPADDED, BLOCK = 16, 5, 4, 64, 60, 8
++
++    def fixture(self, path):
++        mtp = {"hidden_size": self.N_EMBD, "num_hidden_layers": self.N_LAYER, "num_attention_heads": 4, "num_key_value_heads": 1,
++               "head_dim": 8, "intermediate_size": 32, "max_position_embeddings": 128, "rms_norm_eps": 1e-6,
++               "rope_theta": 1000000.0, "local_layer_ids": [0, 1, 3, 4], "sliding_window_size": 16,
++               "block_size": self.BLOCK, "markov_rank": self.RANK, "markov_head_type": "rnn_hidden", "target_layer_ids": [0, 2]}
++        text = {"hidden_size": self.N_EMBD, "num_hidden_layers": 2, "vocab_size": self.N_VOCAB, "unpadded_vocab_size": self.N_VOCAB_UNPADDED,
++                "final_logit_softcapping": 30.0, "local_layer_ids": [0], "eos_token_id": 59}
++        config = {"model_type": "inkling2", "architectures": ["Inkling2ForConditionalGeneration"], "text_config": text, "mtp_config": mtp}
++        (path / "config.json").write_text(json.dumps(config))
++        E, R = self.N_EMBD, self.RANK
++        shapes = {"norm.weight": (E,), "mask_embed": (E,), "fuse_weight": (self.N_LAYER + 1, 2),
++                  "markov_head.markov_w1.weight": (self.N_VOCAB, R), "markov_head.rnn_proj.weight": (3*R, 2*E + 2*R),
++                  "markov_head.rnn_proj.bias": (3*R,), "markov_head.hidden_out.weight": (E, R),
++                  "markov_head.hidden_out.bias": (E,), "markov_head.dflare_norm.weight": (E,)}
++        for i in range(self.N_LAYER):
++            for name in ("input_layernorm", "post_attention_layernorm", "dflare_norm"):
++                shapes[f"layers.{i}.{name}.weight"] = (E,)
++            for name in ("q_norm", "k_norm", "k_norm_ctx"):
++                shapes[f"layers.{i}.self_attn.{name}.weight"] = (8,)
++            for name, shape in (("q_proj", (32, E)), ("k_proj", (8, E)), ("v_proj", (8, E)),
++                                ("o_proj", (E, 32)), ("k_proj_ctx", (8, E)), ("v_proj_ctx", (8, E))):
++                shapes[f"layers.{i}.self_attn.{name}.weight"] = shape
++            for name, shape in (("gate_proj", (32, E)), ("up_proj", (32, E)), ("down_proj", (E, 32))):
++                shapes[f"layers.{i}.mlp.{name}.weight"] = shape
++        gen = torch.Generator().manual_seed(0)
++        tensors = {name: torch.randn(shape, generator=gen).bfloat16() for name, shape in shapes.items()}
++        save_file(tensors, path / "mtp.safetensors")
++        target = {"model.llm.unembed.weight": torch.randn(self.N_VOCAB, E, generator=gen).bfloat16(),
++                  "model.llm.embed_norm.weight": torch.randn(E, generator=gen).bfloat16(),
++                  "model.llm.embed.weight": torch.randn(self.N_VOCAB, E, generator=gen).bfloat16()}
++        save_file(target, path / "model.safetensors")
++        return config, tensors, target
++
++    def test_dspark_tensors_and_metadata(self):
++        with tempfile.TemporaryDirectory() as directory:
++            path = Path(directory)
++            _, tensors, target = self.fixture(path)
++            V = self.N_VOCAB_UNPADDED
++            model = Inkling2DSparkModel(path, gguf.LlamaFileType.ALL_F32, path / "unused.gguf")
++            model.set_gguf_parameters()
++            model.prepare_tensors()
++            def eager(t):
++                # the folded markov_w2 is written chunk by chunk
++                if isinstance(t, gguf.LazyChunkedTensor):
++                    return np.concatenate([np.asarray(chunk(), dtype=t.dtype) for chunk in t._chunks]).reshape(t.shape)
++                return gguf.LazyNumpyTensor.to_eager(t)
++            out = {name: gguf.quants.dequantize(eager(info.tensor), info.dtype).reshape(info.shape) for name, info in model.gguf_writer.tensors[0].items()}
++            self.assertEqual(len(out), 16 * self.N_LAYER + 10)
++            self.assertNotIn("token_embd.weight", out)
++            self.assertNotIn("output.weight", out)
++
++            # markov_w2 = unembed @ hidden_out over the tokenizer rows
++            unembed = target["model.llm.unembed.weight"].double()[:V]
++            w2 = unembed @ tensors["markov_head.hidden_out.weight"].double()
++            b2 = unembed @ tensors["markov_head.hidden_out.bias"].double()
++            np.testing.assert_allclose(out["markov_w2.weight"], w2.float().numpy(), rtol=1e-6, atol=1e-6)
++            np.testing.assert_allclose(out["markov_w2.bias"], b2.float().numpy(), rtol=1e-6, atol=1e-6)
++
++            np.testing.assert_array_equal(out["markov_w1.weight"], tensors["markov_head.markov_w1.weight"].float().numpy()[:V])
++            alpha = torch.softmax(tensors["fuse_weight"].float(), dim=-1).numpy()
++            for i in range(self.N_LAYER):
++                np.testing.assert_allclose(out[f"blk.{i}.ctx_mix.weight"], alpha[i], rtol=1e-6)
++            np.testing.assert_allclose(out["markov_ctx_mix.weight"], alpha[-1], rtol=1e-6)
++            np.testing.assert_array_equal(out["mask_embd.weight"], np.repeat(tensors["mask_embed"].float().numpy()[None], self.BLOCK - 1, 0))
++            np.testing.assert_array_equal(out["token_embd_norm.weight"], target["model.llm.embed_norm.weight"].float().numpy())
++            for source, name in (("markov_head.dflare_norm.weight", "markov_ctx_norm.weight"), ("markov_head.rnn_proj.weight", "joint_proj.weight"),
++                                 ("layers.4.self_attn.k_proj_ctx.weight", "blk.4.attn_k_ctx.weight"),
++                                 ("layers.4.self_attn.v_proj_ctx.weight", "blk.4.attn_v_ctx.weight"),
++                                 ("layers.4.self_attn.k_norm_ctx.weight", "blk.4.attn_k_ctx_norm.weight"),
++                                 ("layers.4.dflare_norm.weight", "blk.4.ctx_norm.weight"),
++                                 ("layers.4.self_attn.q_proj.weight", "blk.4.attn_q.weight"), ("norm.weight", "output_norm.weight")):
++                np.testing.assert_array_equal(out[name], tensors[source].float().numpy())
++
++            kv = model.gguf_writer.kv_data[0]
++            for key, value in (("dflash.block_count", self.N_LAYER), ("dflash.block_size", self.BLOCK), ("dflash.embedding_length", self.N_EMBD),
++                               ("dflash.attention.key_length", 8), ("dflash.attention.sliding_window", 17),
++                               ("dflash.sample_from_anchor", False), ("dflash.has_confidence_head", False),
++                               ("dflash.has_markov_context", True), ("dflash.final_logit_softcapping", 30.0)):
++                self.assertEqual(kv[key].value, value)
++            self.assertEqual(list(kv["dflash.target_layers"].value), [0, 2])
++            self.assertEqual(list(kv["dflash.attention.sliding_window_pattern"].value), [True, True, False, True, True])
++
++    def test_dspark_invalid_config(self):
++        with tempfile.TemporaryDirectory() as directory:
++            path = Path(directory)
++            config, _, _ = self.fixture(path)
++            for key, value in (("target_layer_ids", [2, 0]), ("target_layer_ids", [0, 1]), ("markov_head_type", "rnn"), ("hidden_size", 8)):
++                with self.subTest(key=key, value=value):
++                    bad = json.loads(json.dumps(config))
++                    bad["mtp_config"][key] = value
++                    (path / "config.json").write_text(json.dumps(bad))
++                    with self.assertRaises(ValueError):
++                        Inkling2DSparkModel(path, gguf.LlamaFileType.ALL_F32, path / "unused.gguf")
++
++
+ if __name__ == "__main__":
+     unittest.main()
