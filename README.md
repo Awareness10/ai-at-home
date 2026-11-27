@@ -53,8 +53,9 @@ scripts/make-drafter.sh
 # 3. Web tools: search engine, page fetcher, headless browser
 git clone https://github.com/searxng/searxng searxng/src
 uv venv --python 3.13 searxng/.venv && uv pip install --python searxng/.venv/bin/python -r searxng/src/requirements.txt
-uv venv --python 3.13 mcp/web/.venv && uv pip install --python mcp/web/.venv/bin/python httpx==0.28.1 trafilatura==2.3.1 pypdf==6.20.0
-(cd mcp/playwright && npm ci && node node_modules/playwright-core/cli.js install chromium)
+uv venv --python 3.13 mcp/web/.venv && uv pip install --python mcp/web/.venv/bin/python httpx==0.28.1 trafilatura==2.3.1 pypdf==6.20.0 playwright==1.65.2
+mcp/web/.venv/bin/python -m playwright install chromium      # for web_fetch's browser fallback and bench/oneshot/check.py
+(cd mcp/playwright && npm ci && node node_modules/playwright-core/cli.js install chromium)   # the Playwright MCP server (browser tools)
 
 # 4. Machine-specific config (absolute paths) and the opencode config link
 ./setup.sh
@@ -87,7 +88,7 @@ Not in git: `models/`, `llama.cpp/`, `searxng/src/`, virtualenvs, generated conf
   `bench/speed.py` (every config in `bench/configs.txt`, ~2 min each) or `bench/speed.py default ub1024`.
   Results go to `bench/results.jsonl`; `bench/speed.py --report` prints the latest per config.
 - **Quality checks** against the running server: `bench/refusal.py`, and `bench/oneshot/run.py <label>`
-  (watch it with `tail -f bench/oneshot/out/<label>.live.txt`, then `node bench/oneshot/check.mjs` on the page).
+  (watch it with `tail -f bench/oneshot/out/<label>.live.txt`, then `mcp/web/.venv/bin/python bench/oneshot/check.py` on the page).
 - **VRAM is the limit.** Defaults peak at 15.5 GB; above ~15.8 GB the desktop has frozen before.
 - **After editing `opencode/opencode.json.in`**: `./setup.sh && opencode service restart`.
 - **Keep tool names stable** (`web_search`, `web_fetch`, `browser_*`): renaming breaks open web UI chats.

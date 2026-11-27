@@ -2,7 +2,7 @@
 # so it exits cleanly with the server). Dependencies:
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["httpx==0.28.1", "trafilatura==2.3.1", "pypdf==6.20.0"]
+# dependencies = ["httpx==0.28.1", "trafilatura==2.3.1", "pypdf==6.20.0", "playwright==1.65.2"]
 # ///
 """Minimal stdio MCP server with two research tools, modelled on Claude's WebSearch/WebFetch.
 
@@ -18,16 +18,12 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import os
-import shutil
 import re
 import socket
-import subprocess
 import sys
 import time
 from html import unescape
 from io import BytesIO
-from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, wait
 from urllib.parse import urljoin, urlparse, quote
 
@@ -35,21 +31,6 @@ import httpx
 import trafilatura
 
 SEARXNG = "http://127.0.0.1:8888/search"
-RENDER = Path(__file__).with_name("render.mjs")
-
-
-def _find_node():
-    """$NODE_BIN, else node on PATH, else the newest nvm install (servers often run without nvm's PATH)."""
-    if os.environ.get("NODE_BIN"):
-        return os.environ["NODE_BIN"]
-    if shutil.which("node"):
-        return shutil.which("node")
-    nvm = sorted(Path.home().glob(".config/nvm/versions/node/*/bin/node")) + \
-          sorted(Path.home().glob(".nvm/versions/node/*/bin/node"))
-    return str(nvm[-1]) if nvm else "node"
-
-
-NODE = _find_node()
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/155.0.0.0 Safari/537.36")
 HEADERS = {
@@ -265,12 +246,44 @@ def _looks_blocked(status: int, text: str) -> bool:
     return len(text) < 300 or any(s in low for s in signals)
 
 
-def _render(url: str) -> dict | None:
+# Common cookie/consent buttons; clicking one usually reveals the real content.
+CONSENT = (
+    'button:has-text("Accept all")', 'button:has-text("Accept All")', 'button:has-text("I agree")',
+    'button:has-text("Agree")', 'button:has-text("Accept")', 'button:has-text("Allow all")',
+    'button:has-text("Got it")', "#onetrust-accept-btn-handler", '[aria-label*="accept" i]',
+)
+
+
+def _render(url: str, timeout_ms: int = 25000) -> dict | None:
+    """Render in headless Chromium (Python Playwright); {url, status, title, html} or None."""
     try:
-        out = subprocess.run([NODE, str(RENDER), url, "25000"], capture_output=True, text=True,
-                             timeout=45)
-        data = json.loads(out.stdout or "{}")
-        return None if "error" in data or not data.get("html") else data
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(args=["--disable-blink-features=AutomationControlled"])
+            try:
+                ctx = browser.new_context(user_agent=UA, locale="en-US",
+                                          viewport={"width": 1280, "height": 900})
+                ctx.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
+                page = ctx.new_page()
+                resp = page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+                try:
+                    page.wait_for_load_state("networkidle", timeout=5000)
+                except Exception:
+                    pass
+                for sel in CONSENT:
+                    el = page.locator(sel).first
+                    try:
+                        if el.is_visible():
+                            el.click(timeout=1500)
+                            page.wait_for_timeout(800)
+                            break
+                    except Exception:
+                        pass
+                html = page.content()
+                return {"url": page.url, "status": resp.status if resp else 0,
+                        "title": page.title(), "html": html} if html else None
+            finally:
+                browser.close()
     except Exception:
         return None
 

@@ -76,7 +76,7 @@ frozen the lock screen before. `CTX=57344` (56K) also fits if nothing else uses 
   Inkling graph change into a follow-up PR (not yet posted on 2026-11-22). Check both PRs before
   rebasing; when they're merged, drop the patch.
 - **Headless Chromium with `--use-angle=vulkan`** reports false WebGL shader errors for three.js Points
-  + shadows on NVIDIA. `bench/oneshot/check.mjs` uses the OpenGL backend.
+  + shadows on NVIDIA. `bench/oneshot/check.py` uses the OpenGL backend.
 - **WebGL tabs** in Firefox hold VRAM and GPU time: close them before benchmarking.
 
 ## Sources

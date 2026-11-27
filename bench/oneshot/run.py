@@ -3,7 +3,7 @@
 
     bench/oneshot/run.py <label>        # e.g. inkling-48k-drafter; server from URL (default :8080)
     tail -f bench/oneshot/out/<label>.live.txt          # watch thinking + answer while it streams
-    node bench/oneshot/check.mjs bench/oneshot/out/<label>.html   # load it headless: errors, fps
+    mcp/web/.venv/bin/python bench/oneshot/check.py bench/oneshot/out/<label>.html   # load it headless: errors, fps
 
 Writes out/<label>.html (the page), out/<label>.live.txt and out/<label>.raw.json, and appends speed,
 token counts and length to results.jsonl. Same prompt, seed and effort every time, so runs compare.
