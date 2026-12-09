@@ -1,6 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "llama/inkling-2-mini",
+  "model": "llama/qwen4-35b-a3b",
   "instructions": [
     "@ROOT@/opencode/AGENTS.md"
   ],
@@ -26,8 +26,50 @@
         "chunkTimeout": 600000
       },
       "models": {
+        "qwen4-35b-a3b": {
+          "name": "Qwen4-35B-A3B heretic (local, 128K)",
+          "tool_call": true,
+          "reasoning": true,
+          "temperature": true,
+          "interleaved": {
+            "field": "reasoning_content"
+          },
+          "limit": {
+            "context": 131072,
+            "output": 32768
+          },
+          "options": {
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "top_k": 20,
+            "min_p": 0
+          },
+          "variants": {
+            "off": {
+              "reasoningEffort": "off"
+            },
+            "low": {
+              "reasoningEffort": "low"
+            },
+            "high": {
+              "reasoningEffort": "high"
+            },
+            "xhigh": {
+              "reasoningEffort": "xhigh"
+            }
+          },
+          "attachment": false,
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          }
+        },
         "inkling-2-mini": {
-          "name": "Inkling 2 Mini uncensored (local, 48K)",
+          "name": "Inkling 2 Mini uncensored (local, 48K; needs MODEL=inkling ./run.sh)",
           "tool_call": true,
           "reasoning": true,
           "temperature": true,

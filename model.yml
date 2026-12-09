@@ -1,7 +1,27 @@
-# Model files used by run.sh. URLs are pinned to the Hugging Face commit that was downloaded; sha256 is
+# Model files used by run.sh (MODEL=qwen4 is the default, MODEL=inkling the previous model). URLs are pinned to the Hugging Face commit that was downloaded; sha256 is
 # the file's LFS hash. Download with:  curl -L -o <dest>/<name> <url>  and check with:  sha256sum -c
 # Files of earlier models (Nemotron Bolt, Qwen3.6, Qwen3.8) are listed in docs/model-history.md.
 models:
+  qwen4-35b-a3b:
+    dest: models/qwen4-35b-a3b
+    files:
+      # OS-Software's Qwen4-35B-A3B Uncensored Heretic v2: unsloth's UD-Q4_K_XL with 49 tensors edited (OT-Ridge +
+      # low-rank edits; refusals 206/208 -> 17/208, MMLU 81.6 -> 80.5, HumanEval 90.0 -> 93.9, their numbers).
+      # File 1: everything but the n-gram table. After download, scripts/graft_mtp.py replaces its MTP layer
+      # (blk.40, 594 MB in place) with the one from unsloth's file of 2026-12-07 (Qwen's MTP update):
+      #   python3 scripts/graft_mtp.py models/qwen4-35b-a3b/<name> <graft_from>
+      - name: Qwen4-35B-A3B-Uncensored-Heretic-v2-UD-Q4_K_XL-00001-of-00002.gguf
+        url: "https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF/resolve/9453bed061d2ff6e46a0546c129c7469c18dee45/Qwen4-35B-A3B-Uncensored-Heretic-v2-UD-Q4_K_XL-00001-of-00002.gguf"
+        sha256: "813130b3bc4ced01bb48cd3957d357d50d9c8643c1d0eb450013bc221cd59c26"   # as downloaded
+        graft_from: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+        sha256_grafted: "031f762cfe6836411af91e4f09a151abc566a2f2d478d8d4df103134c5c9a0f7"   # after graft_mtp.py
+        size: 24719106144
+      # File 2: the 20B n-gram table (per_layer_token_embd, IQ4_NL), unchanged from unsloth. Read from disk on demand.
+      - name: Qwen4-35B-A3B-Uncensored-Heretic-v2-UD-Q4_K_XL-00002-of-00002.gguf
+        url: "https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF/resolve/9453bed061d2ff6e46a0546c129c7469c18dee45/Qwen4-35B-A3B-Uncensored-Heretic-v2-UD-Q4_K_XL-00002-of-00002.gguf"
+        sha256: "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+        size: 11520258240
+
   inkling-2-mini:
     dest: models/inkling-2-mini
     files:
