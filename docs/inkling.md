@@ -1,7 +1,13 @@
 # Inkling 2 Mini on 16 GB
 
+> Since 2026-12-09 the default model is Qwen4-35B-A3B ([qwen4.md](qwen4.md)); Inkling runs with
+> `MODEL=inkling ./run.sh`. On llama.cpp `5e01c729d` (upstream master, where both PRs below are merged, plus
+> the one-line drafter fix in `patches/llama.cpp-dspark-vocab.patch`) the default config measured
+> 2476 prefill (4K prompt) / **98.6 code (0.44) / 69.4 prose (0.19)** t/s with `--quick`, peak 15.7 GB
+> (0.2 GB more than below: keep an eye on it). The tables below are from the November build.
+
 How the current setup was found, what each setting does, and what didn't work. Measured 2026-11-22 on
-an RTX 4070 Ti SUPER 16 GB (~0.8 GB used by the desktop), llama.cpp `8d60873d` + `patches/llama.cpp-inkling.patch`.
+an RTX 4070 Ti SUPER 16 GB (~0.8 GB used by the desktop), llama.cpp `8d60873d` + `patches/llama.cpp-inkling.patch` (deleted since; that build is tag `pre-qwen4-2026-12-09` in ./llama.cpp).
 
 ## The model
 

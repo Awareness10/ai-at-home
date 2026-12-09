@@ -1,18 +1,22 @@
 # ai-at-home
 
 Run a strong open-weight LLM on one consumer PC and use it for chat (from a phone, too) and as a local
-coding agent in [opencode](https://opencode.ai). The model is **Inkling 2 Mini** (26B MoE, 3.4B active,
-uncensored build), fully on a 16 GB GPU with speculative decoding:
+coding agent in [opencode](https://opencode.ai). The model is **Qwen4-35B-A3B** (35B MoE, 3B active, plus a
+20B n-gram table; uncensored "heretic" build) on a 16 GB GPU + 32 GB RAM: the experts live in RAM with a
+6.5 GB GPU cache of the busy ones, the n-gram table stays on disk, and the built-in MTP head drafts tokens:
 
 | | |
 |---|---|
-| Generation | ~82 tok/s on code, ~59 on prose, ~87 on a real coding task (up to 110 in agent sessions) |
-| Prompt processing | ~1,770 tok/s |
-| Context | 48K tokens (56K possible) |
+| Generation | ~104 tok/s on code, ~90 on prose (~80-85 with 120K+ tokens in context) |
+| Prompt processing | ~1,600 tok/s, flat up to 128K |
+| Context | 128K tokens (192K and 256K possible with slower prompt processing) |
 | Extras | Local web search (SearXNG), page fetching and a headless browser the model can use |
 
+The previous model, Inkling 2 Mini (fully on the GPU, 48K context, ~99 tok/s code / ~69 prose on today's
+llama.cpp), is still one switch away: `MODEL=inkling ./run.sh`.
+
 Built for an RTX 4070 Ti SUPER (16 GB) + Ryzen 7 7700X + 32 GB RAM on Linux. Other 16 GB NVIDIA cards
-should work as is; anything else needs retuning (see [docs/inkling.md](docs/inkling.md)).
+should work as is; anything else needs retuning (see [docs/qwen4.md](docs/qwen4.md)).
 
 ## Quick start
 
@@ -27,28 +31,33 @@ systemctl --user stop ai                                                     # s
 
 - **Chat**: http://localhost:8080 (llama.cpp web UI). From a phone on the same network use the PC's IP,
   or run `scripts/mdns-alias.sh` and open http://llm.local:8080.
-- **opencode**: the default model is `llama/inkling-2-mini`. Thinking effort: `ctrl+p` → variant
-  (`none` / `low` / `medium` / `high`; default `medium`).
+- **opencode**: the default model is `llama/qwen4-35b-a3b`. Thinking effort: `ctrl+p` → variant
+  (`off` / `low` / `high` / `xhigh`; default `high`, Qwen's recommendation for agent work).
 - **Any OpenAI client**: base URL `http://localhost:8080/v1`, any API key.
 
 Run the server as a systemd unit as shown: if memory runs out, the system kills that unit instead of
 your terminal. Settings are environment variables documented at the top of [`run.sh`](run.sh), e.g.
-`SPEC=0 CTX=65536 ./run.sh` for 64K context without the drafter.
+`CTX=196608 UBATCH=1024 MOE_CACHE=5000 ./run.sh` for 192K context, or `MODEL=inkling ./run.sh`.
 
 ## Setup from scratch
 
 You need an NVIDIA GPU with the CUDA toolkit, git, cmake, [`uv`](https://docs.astral.sh/uv/) and Node.js.
-About 15 GB of downloads.
+About 37 GB of downloads (+15 GB for Inkling).
 
 ```sh
-# 1. llama.cpp: upstream pinned + the two Inkling PRs that aren't merged yet (patches/)
+# 1. llama.cpp: upstream master pinned + a one-line fix for Inkling's drafter (patches/)
 scripts/build-llama.sh                       # CUDA_ARCH=89 (RTX 40) by default
 
-# 2. The model (pinned URL + sha256 in model.yml) and the drafter (converted locally, ~2 GB download)
-mkdir -p models/inkling-2-mini
-curl -L -o models/inkling-2-mini/Inkling-2-Mini-Uncensored-AD-IQ3_S.gguf \
-  https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF/resolve/40886ab636cabb4decf4998224f790b462ab048e/Inkling-2-Mini-Uncensored-AD-IQ3_S.gguf
-scripts/make-drafter.sh
+# 2. The model (pinned URLs + sha256 in model.yml), then swap in Qwen's updated MTP layer (594 MB download)
+mkdir -p models/qwen4-35b-a3b && cd models/qwen4-35b-a3b
+R=https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF/resolve/9453bed061d2ff6e46a0546c129c7469c18dee45
+curl -LO $R/Qwen4-35B-A3B-Uncensored-Heretic-v2-UD-Q4_K_XL-00001-of-00002.gguf
+curl -LO $R/Qwen4-35B-A3B-Uncensored-Heretic-v2-UD-Q4_K_XL-00002-of-00002.gguf
+cd ../.. && python3 scripts/graft_mtp.py models/qwen4-35b-a3b/Qwen4-35B-A3B-Uncensored-Heretic-v2-UD-Q4_K_XL-00001-of-00002.gguf \
+  https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+
+# (optional) Inkling 2 Mini for MODEL=inkling: its file in model.yml, then the drafter (~2 GB download)
+#   scripts/make-drafter.sh
 
 # 3. Web tools: search engine, page fetcher, headless browser
 git clone https://github.com/searxng/searxng searxng/src
@@ -67,17 +76,18 @@ Without the web tools, start with `SEARCH=0 BROWSER=0 ./run.sh`. Tested with Sea
 
 | Path | What |
 |---|---|
-| `run.sh` | Start llama-server with Inkling and its tuned settings (+ SearXNG and the tools) |
+| `run.sh` | Start llama-server with Qwen4 (or `MODEL=inkling`) and its tuned settings (+ SearXNG and the tools) |
 | `status.sh` | Model, context, drafter, busy/idle, VRAM |
 | `setup.sh` | Write `mcp/mcp.json` and `opencode/opencode.json` from their `*.in` templates; link opencode's config |
-| `model.yml` | Model files: pinned URLs, sha256, and how the drafter is built |
-| `scripts/` | `build-llama.sh`, `make-drafter.sh` (+ `fetch_tensors.py`), `mdns-alias.sh` |
-| `patches/` | The llama.cpp changes we carry until they're merged upstream |
+| `model.yml` | Model files: pinned URLs, sha256, the MTP graft and how Inkling's drafter is built |
+| `templates/` | `qwen4.jinja`: Qwen4's chat template with effort aliases (`none`, `medium`, ...) |
+| `scripts/` | `build-llama.sh`, `graft_mtp.py`, `make-drafter.sh` (+ `fetch_tensors.py`), `mdns-alias.sh` |
+| `patches/` | The llama.cpp change we carry (Inkling's padded drafter vocabulary) |
 | `opencode/` | opencode config template and UI settings |
 | `mcp/` | Tools for the model: `web_search` / `web_fetch` (`mcp/web/`) and a filtered headless browser |
 | `searxng/` | Local search engine launcher and config template (source in `searxng/src`, not in git) |
-| `bench/` | `speed.py` (speed + VRAM per config), `refusal.py`, `oneshot/` (one-prompt coding test) |
-| `docs/` | [`inkling.md`](docs/inkling.md): measurements and gotchas; [`model-history.md`](docs/model-history.md): earlier models |
+| `bench/` | `speed.py` (speed + VRAM per config), `longctx.py` (long prompts: speed + recall), `refusal.py`, `oneshot/` |
+| `docs/` | [`qwen4.md`](docs/qwen4.md) and [`inkling.md`](docs/inkling.md): measurements and gotchas; [`model-history.md`](docs/model-history.md): earlier models |
 | `BACKLOG.md` | What's next |
 
 Not in git: `models/`, `llama.cpp/`, `searxng/src/`, virtualenvs, generated configs, benchmark logs.
@@ -85,12 +95,12 @@ Not in git: `models/`, `llama.cpp/`, `searxng/src/`, virtualenvs, generated conf
 ## Working on it
 
 - **Measure before changing defaults.** Stop the server, close WebGL browser tabs, then
-  `bench/speed.py` (every config in `bench/configs.txt`, ~2 min each) or `bench/speed.py default ub1024`.
+  `bench/speed.py` (every config in `bench/configs.txt`, ~3 min each) or `bench/speed.py default q4-share0`.
   Results go to `bench/results.jsonl`; `bench/speed.py --report` prints the latest per config.
-- **Quality checks** against the running server: `bench/refusal.py`, and `bench/oneshot/run.py <label>`
+- **Quality checks** against the running server: `bench/refusal.py`, `bench/longctx.py`, and `bench/oneshot/run.py <label>`
   (watch it with `tail -f bench/oneshot/out/<label>.live.txt`, then `mcp/web/.venv/bin/python bench/oneshot/check.py` on the page).
-- **VRAM is the limit.** Defaults peak at 15.5 GB; above ~15.8 GB the desktop has frozen before.
+- **VRAM is the limit.** Defaults peak at 15.1-15.3 GB; above ~15.8 GB the desktop has frozen before.
+  Qwen4's expert cache turns spare VRAM into speed (~+8 t/s per GB), so free VRAM means a bigger `MOE_CACHE`.
 - **After editing `opencode/opencode.json.in`**: `./setup.sh && opencode service restart`.
 - **Keep tool names stable** (`web_search`, `web_fetch`, `browser_*`): renaming breaks open web UI chats.
-- **When llama.cpp PRs #32740 and #32218 are merged**, drop `patches/` and build plain master
-  (see the header of `scripts/build-llama.sh`).
+- **Updating llama.cpp**: change `BASE` in `scripts/build-llama.sh`, rebuild, rerun `bench/speed.py default`.

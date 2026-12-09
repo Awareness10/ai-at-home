@@ -1,20 +1,44 @@
 # Configs for bench/speed.py: `name  KEY=value ...  --extra-llama-server-flag ...` (# comments allowed).
 # Knobs are run.sh's env variables. The VRAM peak column shows what still fits on a 16 GB card.
 
-default                                # whatever run.sh does now (48K, ubatch 512, drafter)
+# ---- Qwen4-35B-A3B (MODEL=qwen4, run.sh's default) ----
+default                                 # whatever run.sh does now
 
-# Prompt batch
-ub1024           UBATCH=1024
+# Where the experts live: all in RAM, + an LRU cache in VRAM, or fixed layers on the GPU
+q4-ram                   CPU_MOE=41 MOE_CACHE=0 DRAFT_N=3 MOE_CPU_SHARE=0
+q4-cache5000             CPU_MOE=41 MOE_CACHE=5000 DRAFT_N=3 MOE_CPU_SHARE=0
+q4-cache6000             CPU_MOE=41 MOE_CACHE=6000 DRAFT_N=3 MOE_CPU_SHARE=0
+q4-cache7000             CPU_MOE=41 MOE_CACHE=7000 DRAFT_N=3 MOE_CPU_SHARE=0
+q4-static29              CPU_MOE=29 MOE_CACHE=0 DRAFT_N=3 MOE_CPU_SHARE=0
+q4-static27              CPU_MOE=27 MOE_CACHE=0 DRAFT_N=3 MOE_CPU_SHARE=0
+q4-hybrid34-c3500        CPU_MOE=34 MOE_CACHE=3500 DRAFT_N=3 MOE_CPU_SHARE=0     # OOM
 
-# Context with the drafter (56K/512 fits at 15.8 GB; 56K/1024 and 64K/512 OOM)
-ctx56k-ub1024    CTX=57344 UBATCH=1024
-ctx56k           CTX=57344
-ctx64k           CTX=65536
+# Same ~15.2 GB budget, different splits between context, prompt batch and expert cache
+q4-c6500                 CPU_MOE=41 MOE_CACHE=6500 DRAFT_N=3 MOE_CPU_SHARE=0
+q4-c6500-draft2          CPU_MOE=41 MOE_CACHE=6500 DRAFT_N=2 MOE_CPU_SHARE=0
+q4-c6500-share25         CPU_MOE=41 MOE_CACHE=6500 MOE_CPU_SHARE=0.25 DRAFT_N=3
+q4-ub1024-c7000          CPU_MOE=41 MOE_CACHE=7000 UBATCH=1024 DRAFT_N=3 MOE_CPU_SHARE=0
+q4-64k-c7300             CPU_MOE=41 MOE_CACHE=7300 CTX=65536 DRAFT_N=3 MOE_CPU_SHARE=0
+q4-192k-c5600            CPU_MOE=41 MOE_CACHE=5600 CTX=196608 DRAFT_N=3 MOE_CPU_SHARE=0
+q4-256k-c4800            CPU_MOE=41 MOE_CACHE=4800 CTX=262144 DRAFT_N=3 MOE_CPU_SHARE=0
+q4-192k-ub1024-c5000     CPU_MOE=41 MOE_CACHE=5000 CTX=196608 UBATCH=1024 DRAFT_N=3 MOE_CPU_SHARE=0
 
-# Without the drafter
-nospec           SPEC=0
-nospec-64k       SPEC=0 CTX=65536
-nospec-64k-ub1024 SPEC=0 CTX=65536 UBATCH=1024
+# Round 3: 2 drafts + a CPU share of the cache misses, per context size
+q4-d2-s25                CPU_MOE=41 MOE_CACHE=6500 DRAFT_N=2 MOE_CPU_SHARE=0.25
+q4-d2-s50                CPU_MOE=41 MOE_CACHE=6500 DRAFT_N=2 MOE_CPU_SHARE=0.5
+q4-64k-d2-s25-c8300      CPU_MOE=41 MOE_CACHE=8300 CTX=65536 DRAFT_N=2 MOE_CPU_SHARE=0.25
+q4-192k-ub1024-d2-s25-c5000 CPU_MOE=41 MOE_CACHE=5000 CTX=196608 UBATCH=1024 DRAFT_N=2 MOE_CPU_SHARE=0.25
+q4-256k-ub512-d2-s25-c4500  CPU_MOE=41 MOE_CACHE=4500 CTX=262144 UBATCH=512 DRAFT_N=2 MOE_CPU_SHARE=0.25
 
-# Draft length
-draft-4          DRAFT_N=4
+# One change each from the defaults (128K, ub 2048, cache 6500, 2 drafts, CPU share 0.5)
+q4-share0                MOE_CPU_SHARE=0
+q4-share25               MOE_CPU_SHARE=0.25
+q4-draft3                DRAFT_N=3
+q4-nospec                SPEC=0
+q4-oldmtp                --model models/qwen4-oldmtp/Qwen4-35B-A3B-Uncensored-Heretic-v2-UD-Q4_K_XL-00001-of-00002.gguf  # MTP before the graft (A/B, file deleted afterwards)
+
+# ---- Inkling 2 Mini (MODEL=inkling) ----
+inkling-default          MODEL=inkling  # 48K, ubatch 512, drafter
+inkling-ub1024           MODEL=inkling UBATCH=1024
+inkling-ctx56k           MODEL=inkling CTX=57344
+inkling-nospec-64k       MODEL=inkling SPEC=0 CTX=65536

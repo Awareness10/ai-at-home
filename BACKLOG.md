@@ -1,14 +1,26 @@
 # Backlog
 
-Next steps for the Inkling setup, most useful first. Measurements and background: `docs/inkling.md`.
+Next steps, most useful first. Measurements and background: `docs/qwen4.md` (current model) and `docs/inkling.md`.
+
+- **Qwen4: agentic quality on real work** (the item below, now for Qwen4): compare effort `low` / `high` on
+  pass rate and time; watch for unfinished thinking, which the heretic edit makes slightly more common.
+- **Qwen4: Q8_0 n-gram table** (`--ple` with unsloth's `engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file`, 21.8 GB on
+  disk, no VRAM): unsloth reports ~6% lower KL on UD-Q4_K_XL. It stays on disk, so only disk space and a
+  little more read I/O; measure with `bench/speed.py default` and a KL/needle check.
+- **Qwen4: vision**: `mmproj-Qwen4-35B-A3B-BF16.gguf` (0.9 GB) with `--no-mmproj-offload` or ~900 MiB less
+  `MOE_CACHE`; then opencode `modalities`.
+- **Qwen4: DFlash2 drafter** (unsloth `MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf`, 0.24 GB, added 2026-12-09):
+  compare against the built-in MTP (0.80 acceptance on code at 2 drafts is a high bar).
+- **Qwen4: 192K default?** 192K fits at 14.0 GB with ubatch 1024 and cache 5000; ~1000 MiB more cache
+  should fit. Prompt processing drops to ~1000 t/s, so only if sessions really outgrow 128K.
 
 - **Agentic quality on real work.** Speed and one-shot are measured; multi-step opencode sessions aren't.
   Build 3-5 agent tasks with a `check.sh` each (a multi-file refactor, a long-file exact edit, a task that
   needs 30K+ tokens of context, a docs lookup with web tools), verify each check fails on the untouched repo,
   then compare effort `low` / `medium` / `high` on pass rate, time and tokens. Watch for the model running
   slow commands (it once grepped the whole home directory).
-- **Drop the llama.cpp patch** when PRs #32740 (and its CUDA follow-up) and #32218 are merged: rebuild plain
-  master, rerun `bench/speed.py default`, compare.
+- **Drop the last llama.cpp patch** (Inkling's padded drafter vocabulary) once the drafter is reconverted with
+  upstream's converter, or upstream sizes `markov_w1` from the tensor.
 - **Vision**: download `mmproj` (~0.6 GB), add a `VISION=1` knob to `run.sh` with `--no-mmproj-offload`
   if VRAM is short, check that the drafter stays active after image input, then set opencode's
   `modalities` to image + text.
