@@ -541,8 +541,11 @@ DOCS_CHARS = 8_000
 
 def _context7(path: str, params: dict):
     key = os.environ.get("CONTEXT7_API_KEY")  # optional: higher rate limits
-    r = httpx.get(CONTEXT7 + path, params=params, timeout=20, follow_redirects=True,
-                  headers={"Authorization": f"Bearer {key}"} if key else {})
+    try:
+        r = httpx.get(CONTEXT7 + path, params=params, timeout=20, follow_redirects=True,
+                      headers={"Authorization": f"Bearer {key}"} if key else {})
+    except httpx.HTTPError as e:
+        raise ToolError(f"The docs service did not answer ({type(e).__name__}). Use web_search instead.")
     if r.status_code == 429:
         raise ToolError("The docs service is rate limited. Use web_search instead.")
     if r.status_code >= 400:

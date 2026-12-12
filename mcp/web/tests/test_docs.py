@@ -42,6 +42,16 @@ class Docs(unittest.TestCase):
         with self.assertRaisesRegex(w.ToolError, "web_search"):
             self.call("nope", "x", libs={"results": []})
 
+    def test_service_errors_point_to_search(self):
+        def status(code):
+            return lambda *a, **k: w.httpx.Response(code, text="x")
+
+        def offline(*a, **k):
+            raise w.httpx.ConnectError("no route")
+        for get in (status(429), status(500), offline):
+            with mock.patch.object(w.httpx, "get", get), self.assertRaisesRegex(w.ToolError, "web_search"):
+                w.docs("wgpu", "x")
+
 
 if __name__ == "__main__":
     unittest.main()
