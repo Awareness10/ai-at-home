@@ -3,7 +3,7 @@
 # checkout (@ROOT@) and to node (@NODE@). Re-run after moving the repo or changing node.
 #   ./setup.sh            # NODE defaults to `command -v node`
 #   NODE=/path/to/node ./setup.sh
-# Also links ~/.config/opencode/opencode.json and cli.json to opencode/ (LINK_OPENCODE=0 to skip).
+# Also links opencode.json, cli.json and AGENTS.md in ~/.config/opencode to opencode/ (LINK_OPENCODE=0 to skip).
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT=$(pwd)
@@ -17,5 +17,11 @@ if [[ ${LINK_OPENCODE:-1} == 1 ]]; then
   mkdir -p ~/.config/opencode
   ln -sfn "$ROOT/opencode/opencode.json" ~/.config/opencode/opencode.json
   ln -sfn "$ROOT/opencode/cli.json" ~/.config/opencode/cli.json
-  echo "linked ~/.config/opencode/{opencode,cli}.json"
+  # A global AGENTS.md also keeps opencode from loading ~/.claude/CLAUDE.md instead
+  if [[ -e ~/.config/opencode/AGENTS.md && ! -L ~/.config/opencode/AGENTS.md ]]; then
+    echo "kept your own ~/.config/opencode/AGENTS.md (ours is opencode/AGENTS.md)" >&2
+  else
+    ln -sfn "$ROOT/opencode/AGENTS.md" ~/.config/opencode/AGENTS.md
+  fi
+  echo "linked ~/.config/opencode/{opencode.json,cli.json,AGENTS.md}"
 fi
