@@ -40,9 +40,11 @@ export class Progress {
     const seen = (this.outputs.get(key) ?? 0) + 1
     this.outputs.set(key, seen)
     if (key && seen % 3 === 0)
-      return `[guard] The same output ${seen} times since your last edit. Another variant will not tell you more: change the code, or print a value you have not seen yet.`
+      return `[guard] The same output ${seen} times since your last edit. Another variant will not tell you more. Change the code, print a value you have not seen yet, or finish if everything asked is done.`
     if (this.commands % this.stall === 0)
-      return `[guard] ${this.commands} commands since your last edit. If you are fixing or building something: make the smallest edit for ONE of the problems now, then run the project's tests. If you only have a question to answer: answer it now.`
+      return `[guard] ${this.commands} commands since your last edit. ` + (this.edited
+        ? 'If every point of the request is done and the tests pass, finish now with your summary: no extra checks, no speed-ups nobody asked for. If something is wrong, fix that one thing.'
+        : "If you are fixing or building something: make the smallest edit for ONE of the problems now, then run the project's tests. If you only have a question to answer: answer it now.")
   }
 
   /** Did the model itself run this check successfully after its last edit? */

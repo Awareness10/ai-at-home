@@ -58,6 +58,17 @@ test('says so when a command gives the same output for the third time', () => {
   assert.equal(shell(p, 'python a', 'x = 4 in 0.012s'), undefined)
 })
 
+test('after an edit it asks to finish or fix, not for another edit', () => {
+  const p = new Progress({ stall: 3 })
+  for (const c of 'ab') shell(p, c, c)
+  assert.match(shell(p, 'c', 'c'), /smallest edit/)
+  edit(p)
+  for (const c of 'ab') shell(p, c, c)
+  const said = shell(p, 'c', 'c')
+  assert.match(said, /finish now/)
+  assert.doesNotMatch(said, /smallest edit/)
+})
+
 test('empty output is not a repeat', () => {
   const p = new Progress({ stall: 99 })
   for (let i = 0; i < 5; i++) assert.equal(shell(p, 'true', ''), undefined)
