@@ -2,8 +2,15 @@
 
 Next steps, most useful first. Measurements and background: `docs/qwen4.md` (current model) and `docs/inkling.md`.
 
-- **Qwen4: agentic quality on real work** (the item below, now for Qwen4): the thinking budget of 400 rests on
-  four runs of one bug (`docs/qwen4.md`). Repeat on 3-5 different tasks, and try 800.
+- **Qwen4: thinking budget, in progress** (`bench/agent/`, five tasks with hidden tests). 8 of the 15 runs of
+  round 1 are done, stopped 2026-12-12; `bench/agent/run.py --report` shows them. Continue with the server
+  running (`HOST=127.0.0.1 ./run.sh`); finished runs are skipped, at most ~50 minutes are left:
+
+      bench/agent/run.py 'b400={"reasoning_budget_tokens": 400}' 'b800={"reasoning_budget_tokens": 800}' \
+        'b1500={"reasoning_budget_tokens": 1500}' --rounds 1 --limit 420
+
+  Then repeat with `--rounds 2` or more before changing the default of 400: the same setting scored 2/18 in a
+  trial and 18/18 in round 1 on `merge3`.
 - **Qwen4: is the overthinking from the heretic edit?** Run the same task on the original UD-Q4_K_XL
   (~25 GB download).
 - **Qwen4: Q8_0 n-gram table** (`--ple` with unsloth's `engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file`, 21.8 GB on
@@ -16,11 +23,7 @@ Next steps, most useful first. Measurements and background: `docs/qwen4.md` (cur
 - **Qwen4: 192K default?** 192K fits at 14.0 GB with ubatch 1024 and cache 5000; ~1000 MiB more cache
   should fit. Prompt processing drops to ~1000 t/s, so only if sessions really outgrow 128K.
 
-- **Agentic quality on real work.** Speed and one-shot are measured; multi-step opencode sessions aren't.
-  Build 3-5 agent tasks with a `check.sh` each (a multi-file refactor, a long-file exact edit, a task that
-  needs 30K+ tokens of context, a docs lookup with web tools), verify each check fails on the untouched repo,
-  then compare effort `low` / `medium` / `high` on pass rate, time and tokens. Watch for the model running
-  slow commands (it once grepped the whole home directory).
+- **More agent tasks** for `bench/agent/`: one that needs 30K+ tokens of context, a docs lookup with web tools.
 - **Drop the last llama.cpp patch** (Inkling's padded drafter vocabulary) once the drafter is reconverted with
   upstream's converter, or upstream sizes `markov_w1` from the tensor.
 - **Vision**: download `mmproj` (~0.6 GB), add a `VISION=1` knob to `run.sh` with `--no-mmproj-offload`
