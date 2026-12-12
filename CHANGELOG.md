@@ -4,6 +4,31 @@ Versions follow [semver](https://semver.org). A change of default model, of
 `run.sh` defaults or of the generated opencode config is a major bump, since
 anyone pulling gets a different setup.
 
+## v3.0.0 — 2026-12-12
+
+opencode tuned for Qwen4: half the fixed prompt, less overthinking, skills.
+
+- **Upgrading**: `./setup.sh && opencode service restart`, and restart the
+  server. `setup.sh` now also links `~/.config/opencode/AGENTS.md`. It keeps a
+  file of your own there.
+- **Smaller prompt**: 5.7K tokens instead of about 11.5K. Claude Code's skills
+  and `CLAUDE.md`, Code Mode and the browser tools are no longer in every
+  request.
+- **Thinking budget**: at most 400 tokens per step, 6144 with `xhigh`.
+- **Reply limit**: 12,288 tokens instead of 32,768, so a runaway reply ends
+  after about 2.4 minutes instead of 6.
+- **Skills**: brainstorming, writing-plans, test-driven-development,
+  systematic-debugging and code-review (condensed from superpowers), plus
+  git-workflow and frontend-design. See `opencode/SKILLS.md`.
+- **`web_docs`**: current library docs from Context7. Library names and
+  questions go to context7.com. Set `CONTEXT7_API_KEY` for higher rate limits.
+- **`browser` subagent**: checks web pages and reports back in a few lines.
+- **Step limit**: after 80 steps the model stops and reports where it is.
+- **Todo list** (`experimental.todo`) is on. `git push` asks
+  first. This catches the usual forms, not a push hidden in a script.
+- **`run.sh`**: `--no-prefill-assistant`, so the model answers opencode's step
+  limit notice instead of ending without a word.
+
 ## v2.0.1 — 2026-12-12
 
 Clean shutdown of the server.

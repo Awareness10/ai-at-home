@@ -33,6 +33,8 @@ systemctl --user stop ai                                                     # s
   or run `scripts/mdns-alias.sh` and open http://llm.local:8080.
 - **opencode**: the default model is `llama/qwen4-35b-a3b`. Thinking effort: `ctrl+p` → variant
   (`off` / `low` / `high` / `xhigh`; default `high`, Qwen's recommendation for agent work).
+  Each step may think for at most 400 tokens (6144 with `xhigh`, for design questions). The model loads a skill
+  by itself; force one with `@systematic-debugging` etc. in your message. Web pages are checked by the `browser` subagent.
 - **Any OpenAI client**: base URL `http://localhost:8080/v1`, any API key.
 
 Run the server as a systemd unit as shown: if memory runs out, the system kills that unit instead of
@@ -78,13 +80,13 @@ Without the web tools, start with `SEARCH=0 BROWSER=0 ./run.sh`. Tested with Sea
 |---|---|
 | `run.sh` | Start llama-server with Qwen4 (or `MODEL=inkling`) and its tuned settings (+ SearXNG and the tools) |
 | `status.sh` | Model, context, drafter, busy/idle, VRAM |
-| `setup.sh` | Write `mcp/mcp.json` and `opencode/opencode.json` from their `*.in` templates; link opencode's config |
+| `setup.sh` | Write `mcp/mcp.json` and `opencode/opencode.json` from their `*.in` templates; link opencode's config and `AGENTS.md` |
 | `model.yml` | Model files: pinned URLs, sha256, the MTP graft and how Inkling's drafter is built |
 | `templates/` | `qwen4.jinja`: Qwen4's chat template with effort aliases (`none`, `medium`, ...) |
 | `scripts/` | `build-llama.sh`, `graft_mtp.py`, `make-drafter.sh` (+ `fetch_tensors.py`), `mdns-alias.sh` |
 | `patches/` | The llama.cpp change we carry (Inkling's padded drafter vocabulary) |
-| `opencode/` | opencode config template and UI settings |
-| `mcp/` | Tools for the model: `web_search` / `web_fetch` (`mcp/web/`) and a filtered headless browser |
+| `opencode/` | opencode config template, UI settings, the model's rules (`AGENTS.md`) and its skills (`skills/`, see [`SKILLS.md`](opencode/SKILLS.md)) |
+| `mcp/` | Tools for the model: `web_search` / `web_fetch` / `web_docs` (`mcp/web/`) and a filtered headless browser |
 | `searxng/` | Local search engine launcher and config template (source in `searxng/src`, not in git) |
 | `bench/` | `speed.py` (speed + VRAM per config), `longctx.py` (long prompts: speed + recall), `refusal.py`, `oneshot/` |
 | `docs/` | [`qwen4.md`](docs/qwen4.md) and [`inkling.md`](docs/inkling.md): measurements and gotchas; [`model-history.md`](docs/model-history.md): earlier models |
@@ -101,6 +103,8 @@ Not in git: `models/`, `llama.cpp/`, `searxng/src/`, virtualenvs, generated conf
   (watch it with `tail -f bench/oneshot/out/<label>.live.txt`, then `mcp/web/.venv/bin/python bench/oneshot/check.py` on the page).
 - **VRAM is the limit.** Defaults peak at 15.1-15.3 GB; above ~15.8 GB the desktop has frozen before.
   Qwen4's expert cache turns spare VRAM into speed (~+8 t/s per GB), so free VRAM means a bigger `MOE_CACHE`.
-- **After editing `opencode/opencode.json.in`**: `./setup.sh && opencode service restart`.
-- **Keep tool names stable** (`web_search`, `web_fetch`, `browser_*`): renaming breaks open web UI chats.
+- **After editing `opencode/opencode.json.in`**: `./setup.sh && opencode service restart`. A new skill also needs an
+  `allow` line under `permissions` there; every other skill on the machine is hidden from the model.
+- **Web tool tests**: `mcp/web/.venv/bin/python -m unittest discover mcp/web/tests`.
+- **Keep tool names stable** (`web_search`, `web_fetch`, `web_docs`, `browser_*`): renaming breaks open web UI chats.
 - **Updating llama.cpp**: change `BASE` in `scripts/build-llama.sh`, rebuild, rerun `bench/speed.py default`.

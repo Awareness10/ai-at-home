@@ -45,6 +45,9 @@ common=(
   --batch-size 2048
   --cache-type-k q8_0 --cache-type-v q8_0
   --flash-attn on --jinja
+  # opencode ends a run at its step limit with an assistant message that asks for a summary. By default
+  # llama-server continues such a message instead of answering it, and the run ends without a word
+  --no-prefill-assistant
   --host "$HOST" --port "$PORT"
 )
 

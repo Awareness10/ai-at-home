@@ -1,14 +1,157 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "model": "llama/qwen4-35b-a3b",
-  "instructions": [
-    "@ROOT@/opencode/AGENTS.md"
+  "skills": [
+    "@ROOT@/opencode/skills"
   ],
+  "permissions": [
+    {
+      "action": "webfetch",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "websearch",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "execute",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "automation*",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "opencode*",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "classify",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "generate_image",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "generate_video",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "playwright_*",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "brainstorming",
+      "effect": "allow"
+    },
+    {
+      "action": "skill",
+      "resource": "writing-plans",
+      "effect": "allow"
+    },
+    {
+      "action": "skill",
+      "resource": "test-driven-development",
+      "effect": "allow"
+    },
+    {
+      "action": "skill",
+      "resource": "systematic-debugging",
+      "effect": "allow"
+    },
+    {
+      "action": "skill",
+      "resource": "code-review",
+      "effect": "allow"
+    },
+    {
+      "action": "skill",
+      "resource": "git-workflow",
+      "effect": "allow"
+    },
+    {
+      "action": "skill",
+      "resource": "frontend-design",
+      "effect": "allow"
+    },
+    {
+      "action": "skill",
+      "resource": "opencode",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "git push*",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "git * push*",
+      "effect": "ask"
+    }
+  ],
+  "agents": {
+    "build": {
+      "steps": 80
+    },
+    "browser": {
+      "description": "Opens a web page in a headless browser, clicks, types, and reports console errors and page state. Use it to check a web app you built. Give it the URL or file path and what to check.",
+      "mode": "all",
+      "system": "You check web pages in a headless browser. Open the page, read playwright_console_messages first, then do only the checks you were given. Prefer playwright_find over playwright_snapshot: a snapshot is the whole page. You cannot see pixels, so judge errors, text and DOM state, not looks. Don't edit files. Report in at most 10 lines: what works, what fails with the exact error, and how to reproduce it. Close the browser when you are done.",
+      "permissions": [
+        {
+          "action": "playwright_*",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "write",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "*",
+          "effect": "deny"
+        }
+      ],
+      "steps": 30
+    }
+  },
+  "experimental": {
+    "todo": true
+  },
   "compaction": {
     "background": false,
-    "buffer": 8000,
+    "buffer": 16000,
     "keep": {
-      "tokens": 6000
+      "tokens": 15000
     }
   },
   "tool_output": {
@@ -36,13 +179,15 @@
           },
           "limit": {
             "context": 131072,
-            "output": 32768
+            "output": 12288
           },
           "options": {
             "temperature": 1.0,
             "top_p": 0.95,
             "top_k": 20,
-            "min_p": 0
+            "min_p": 0,
+            "reasoning_budget_tokens": 400,
+            "reasoning_budget_message": "\n\nThat is enough thinking. Tracing by hand does not settle this. I act now: make the simplest edit, or print the real values and run it.\n"
           },
           "variants": {
             "off": {
@@ -55,7 +200,8 @@
               "reasoningEffort": "high"
             },
             "xhigh": {
-              "reasoningEffort": "xhigh"
+              "reasoningEffort": "xhigh",
+              "reasoning_budget_tokens": 6144
             }
           },
           "attachment": false,
@@ -165,9 +311,5 @@
       "timeout": 60000,
       "codemode": false
     }
-  },
-  "tools": {
-    "webfetch": false,
-    "websearch": false
   }
 }

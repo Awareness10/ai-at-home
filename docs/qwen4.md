@@ -142,3 +142,50 @@ loop. opencode compacts at its context limit minus its buffer, so set `limit.con
   context; opencode sends it back as `reasoning_content`.
 - The VRAM cache is allocated in full at start, so the "VRAM after load" is the peak; 7000 MiB peaked at
   15.65 GB, too close to the ~15.8 GB at which the lock screen froze once.
+
+## opencode: prompt size, thinking budget, skills
+
+Measured 2026-12-12 with a logging proxy between opencode 2.5.0 and llama-server.
+
+**Fixed prompt: ~11.5K → 5.7K tokens per request**, with seven skills, a todo list and library docs added.
+
+| Cut or moved | How |
+|---|---|
+| ~13 skills of Claude Code and opencode's `report`, found through `~/.claude/skills` | `skill` denied for `*`, then allowed by name |
+| `~/.claude/CLAUDE.md`, which opencode loads if it has no global `AGENTS.md` | `setup.sh` links our `AGENTS.md` to `~/.config/opencode/` |
+| Code Mode (`execute`) and its catalog: image/video generation, automations, session tools | denied; Qwen used `execute` to simulate code in JavaScript |
+| 15 Playwright tools | only the `browser` subagent has them |
+
+`web_docs` calls Context7's HTTP API directly: one tool of ~590 characters and one call per lookup, where
+Context7's MCP server needs two. opencode caches MCP tool lists, so a new tool shows up from the second run.
+
+**Thinking budget.** Without a limit the model can think until the output limit (32K tokens in one step).
+`reasoning_budget_tokens` in the model's `options` goes through to llama-server, which ends the thought with
+`reasoning_budget_message`. Same bug each time (`voxel-sandbox`, swimming code that breaks jumping on dry
+ground), fresh session, scored with hidden tests:
+
+| Budget per step | Time limit | Steps | Both reported bugs fixed | Nothing else broken | Committed |
+|---|---|---|---|---|---|
+| 1500 | 9 min | 17 | no | - | no |
+| 1500 | 9 min | 25 | yes | no | no |
+| 400 | 9 min | 37 | yes | no | no |
+| 400 | 9 min | 43 | yes | no | no |
+| 400 | 20 min | 146 | yes | yes | no, kept polishing a test |
+| 400 | 15 min | 54 | no | - | no |
+
+So this bug is at the edge of what the model can do alone, and six runs don't prove a difference. 400 is the
+default because it acts more often and prints values instead of tracing code by hand. Small tasks (a one-file
+function with tests, a broken button on a page) went right the first time.
+
+**Reply limit.** A tight budget can push the thinking elsewhere: one 400 run wrote 115,000 characters of
+analysis into a notes file through the shell, up to the old limit of 32,768 tokens (over 6 minutes). With
+`limit.output` 12288 that costs 2.4 minutes at most, and it fits in the 16,000 tokens opencode keeps free.
+
+What did not help alone: effort `low`, and rules such as "think briefly". What helps most is a design: the
+only early run that finished had 10 lines on when the swim code should act and when not. Use `xhigh` (6144
+tokens) or your own words for that.
+
+**Step limit.** `steps: 80` ends a run that goes in circles with a status report; any reply continues it. In
+one run the model had a correct fix after ~70 steps and spent 75 more on a test it could not get to fail on
+the old code. opencode sends the limit notice as an assistant message, which llama-server continues by default
+(one token, silent end), hence `--no-prefill-assistant` in `run.sh`.
