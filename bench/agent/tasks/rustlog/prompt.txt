@@ -1,0 +1,1 @@
+This command line tool is halfway through a rewrite and does not compile. Get it to build without warnings, make it do everything README.md describes (--top is not there yet), and add tests for what was missing. When `cargo test` passes, commit the work on the current branch. The machine is offline, so no new dependencies.

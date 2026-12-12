@@ -1,0 +1,1 @@
+`make check` fails in this project. Find out why and fix it, then add the --min option from README.md with a test. When everything passes, run the program on sample.txt with --min 2 and save what it prints in result.txt.

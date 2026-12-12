@@ -1,0 +1,7 @@
+Please do this in order:
+
+1. Merge the branch feature/tax into main, with a merge commit. What both branches added must keep working together.
+2. Delete feature/tax when it is merged.
+3. Make a branch fix/empty-cart from main. There, fix `python -m cart FILE` for an empty cart: it crashes, and should print only `total 0.00`. Add a test and commit it. Don't merge this branch, I want to look at it first.
+
+All tests must pass on both branches (python -m unittest). todo.txt is mine: leave it alone and don't commit it.

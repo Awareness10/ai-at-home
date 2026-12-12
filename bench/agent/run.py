@@ -12,14 +12,17 @@ result are skipped: repeat the same command to continue, or raise --rounds for m
 repo and a fresh session in a bubblewrap sandbox: it can write only there, can't see this folder, and
 everything it started ends with it. Results go to results.jsonl, transcripts to ~/.cache/agent-bench/runs.
 
+An arm's JSON can also hold "setup": a folder that takes the place of opencode/ for that arm.
+
 A task is tasks/<name>/: prompt.txt, repo/ (what the model gets), check.py or check.mjs (hidden tests) and
-solution/ (files over repo/ that pass them).
+solution/ (files over repo/) and/or solution.sh that pass them. history.sh makes more commits after the first.
 """
 import argparse, collections, http.client, http.server, json, os, re, shutil, signal, statistics, subprocess, sys
 import tempfile, threading, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
 TASKS = HERE / "tasks"
 RESULTS = HERE / "results.jsonl"
 CACHE = Path.home() / ".cache/agent-bench"
@@ -38,6 +41,22 @@ signal.signal(signal.SIGALRM, _too_slow)
 Check.setUp = lambda self: signal.alarm(4)
 Check.tearDown = lambda self: signal.alarm(0)
 """
+
+
+def new_repo(task, work):
+    """The task's repo as the model gets it: one commit, and more if the task has a history."""
+    shutil.copytree(TASKS / task / "repo", work)
+    with open(work / ".gitignore", "a") as f:
+        f.write("__pycache__/\nnode_modules/\n")
+    script = "git init -q -b main && git add -A && git commit -qm Start\n"
+    if (TASKS / task / "history.sh").exists():
+        script += (TASKS / task / "history.sh").read_text()
+    shell(script, work)
+
+
+def shell(script, work):
+    who = {f"GIT_{role}_{key}": value for role in ("AUTHOR", "COMMITTER") for key, value in (("NAME", "bench"), ("EMAIL", "bench@localhost"))}
+    subprocess.run(["bash", "-c", script], cwd=work, check=True, env=os.environ | who, stdout=subprocess.DEVNULL)
 
 
 class Proxy(http.server.BaseHTTPRequestHandler):
@@ -84,11 +103,11 @@ def score(task, work):
     """Hidden tests on a copy of work. Returns (passed, total, names of failed tests)."""
     with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
         copy = Path(tmp) / "w"
-        shutil.copytree(work, copy, ignore=shutil.ignore_patterns(".git", "node_modules", "__pycache__"), symlinks=True)
+        shutil.copytree(work, copy, ignore=shutil.ignore_patterns("node_modules", "__pycache__", "target"), symlinks=True)
         if (TASKS / task / "check.py").exists():
             (copy / "check_hidden.py").write_text((TASKS / task / "check.py").read_text() + PER_TEST_LIMIT)
             command = [sys.executable, "-m", "unittest", "-v", "check_hidden"]
-            names = re.findall(r"def (test_\w+)", (copy / "check_hidden.py").read_text())
+            names = re.findall(r"^    def (test_\w+)", (copy / "check_hidden.py").read_text(), re.M)
             good = r"^(test_\w+) .*\.\.\. ok$"
         else:
             shutil.copy(TASKS / task / "check.mjs", copy / "check.mjs")
@@ -106,10 +125,11 @@ def score(task, work):
 
 
 def own_tests(work):
-    command = ["npm", "test"] if (work / "package.json").exists() else [sys.executable, "-m", "unittest"]
+    commands = {"package.json": ["npm", "test"], "Cargo.toml": ["cargo", "test", "--offline"], "Makefile": ["make", "test"]}
+    command = next((c for name, c in commands.items() if (work / name).exists()), [sys.executable, "-m", "unittest"])
     try:
         box = sandbox(work) + ["--unshare-net", "--chdir", str(work)]
-        return subprocess.run(box + command, capture_output=True, timeout=30).returncode == 0
+        return subprocess.run(box + command, capture_output=True, timeout=60).returncode == 0
     except subprocess.TimeoutExpired:
         return False
 
@@ -119,9 +139,12 @@ def selftest(tasks):
     for task in tasks:
         with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
             work = Path(tmp) / "r"
-            shutil.copytree(TASKS / task / "repo", work)
+            new_repo(task, work)
             before = score(task, work)
-            shutil.copytree(TASKS / task / "solution", work, dirs_exist_ok=True)
+            if (TASKS / task / "solution").exists():
+                shutil.copytree(TASKS / task / "solution", work, dirs_exist_ok=True)
+            if (TASKS / task / "solution.sh").exists():
+                shell((TASKS / task / "solution.sh").read_text(), work)
             after = score(task, work)
         ok = before[0] < before[1] and after[0] == after[1]
         good &= ok
@@ -168,16 +191,16 @@ def run(task, arm, override, limit, number):
     work, home = folder / task, CACHE / "home"
     for d in ("data", "state", "cache"):
         (home / d).mkdir(parents=True, exist_ok=True)
-    shutil.copytree(TASKS / task / "repo", work)
-    git = ["git", "-C", str(work), "-c", "user.name=bench", "-c", "user.email=bench@localhost"]
-    (work / ".gitignore").write_text("__pycache__/\nnode_modules/\n")
-    for command in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "Start"]):
-        subprocess.run(git + command, check=True)
+    new_repo(task, work)
+    override = dict(override)
+    setup = override.pop("setup", None)
     overlay = folder / "overlay.json"
     overlay.write_text(json.dumps({"provider": {"llama": {"options": {"baseURL": f"http://127.0.0.1:{PROXY}/v1"}}}}))
     Proxy.override, Proxy.seen = override, []
     box = sandbox(folder, "--tmpfs", HERE, "--tmpfs", CACHE / "runs")
     box += ["--bind", str(home), str(home), "--chdir", str(work), "--setenv", "OPENCODE_CONFIG", str(overlay)]
+    if setup:
+        box += ["--ro-bind", str(Path(setup).resolve()), str(ROOT / "opencode")]
     for variable, d in (("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "cache")):
         box += ["--setenv", variable, str(home / d)]
     command = ["opencode", "run", "--standalone", "--auto", "--format", "json", "--thinking", "--title", name,
@@ -235,7 +258,7 @@ def main():
     ap.add_argument("arms", nargs="*", metavar="NAME[=JSON]")
     ap.add_argument("--tasks", default=",".join(names))
     ap.add_argument("--rounds", type=int, default=1)
-    ap.add_argument("--limit", type=int, default=480, help="seconds per run (default 480)")
+    ap.add_argument("--limit", type=int, default=1200, help="seconds per run (default 1200)")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--report", action="store_true")
     args = ap.parse_args()
