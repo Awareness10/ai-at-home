@@ -31,4 +31,5 @@ The user watches your work live and wants to follow it without guessing.
 - Stop servers and browsers you started when you are done with them.
 - Commit only if the user asked for it, also when a skill says "commit". Otherwise leave the changes and say so.
 - Never push, force, or delete the user's work without a clear yes.
+- A refused command is a no from the user. Don't try another way to the same result: stop and say what was refused.
 - This PC: CachyOS (Arch), Hyprland, kitty. Install packages with `pacman` or `uv`, after asking.

@@ -24,7 +24,8 @@ opencode tuned for Qwen4: half the fixed prompt, less overthinking, skills.
   questions go to context7.com. Set `CONTEXT7_API_KEY` for higher rate limits.
 - **`browser` subagent**: checks web pages and reports back in a few lines.
 - **Step limit**: after 80 steps the model stops and reports where it is.
-- **Todo list** (`experimental.todo`) is on. `git push` asks first.
+- **Todo list** (`experimental.todo`) is on. `git push` asks
+  first. This catches the usual forms, not a push hidden in a script.
 - **`run.sh`**: `--no-prefill-assistant`, so the model answers opencode's step
   limit notice instead of ending without a word.
 

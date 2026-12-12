@@ -99,6 +99,11 @@
       "action": "shell",
       "resource": "git push*",
       "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "git * push*",
+      "effect": "ask"
     }
   ],
   "agents": {
