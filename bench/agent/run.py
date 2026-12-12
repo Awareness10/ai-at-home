@@ -62,7 +62,7 @@ def shell(script, work):
 class Proxy(http.server.BaseHTTPRequestHandler):
     """Passes requests on to llama-server, with `override` merged into chat requests."""
     protocol_version = "HTTP/1.1"
-    override, seen = {}, []
+    override, seen, guard = {}, [], {}
 
     def log_message(self, *args):
         pass
@@ -72,6 +72,10 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         if "completions" in self.path:
             request = json.loads(body) | Proxy.override
             body = json.dumps(request).encode()
+            if request.get("tools"):
+                # what the guard plugin has told the model so far
+                said = re.findall(r"\[guard\] (?:\d+ (commands)|The same (output)|`.{1,60}` (fails)|(Before))", json.dumps(request["messages"]))
+                Proxy.guard = dict(collections.Counter("".join(s) for s in said))
             Proxy.seen.append({k: v for k, v in request.items() if k not in ("messages", "tools")})
         server = http.client.HTTPConnection("127.0.0.1", SERVER, timeout=1800)
         try:
@@ -196,7 +200,7 @@ def run(task, arm, override, limit, number):
     setup = override.pop("setup", None)
     overlay = folder / "overlay.json"
     overlay.write_text(json.dumps({"provider": {"llama": {"options": {"baseURL": f"http://127.0.0.1:{PROXY}/v1"}}}}))
-    Proxy.override, Proxy.seen = override, []
+    Proxy.override, Proxy.seen, Proxy.guard = override, [], {}
     box = sandbox(folder, "--tmpfs", HERE, "--tmpfs", CACHE / "runs")
     box += ["--bind", str(home), str(home), "--chdir", str(work), "--setenv", "OPENCODE_CONFIG", str(overlay)]
     if setup:
@@ -222,7 +226,7 @@ def run(task, arm, override, limit, number):
     passed, total, failed = score(task, work)
     budgets = sorted({str(r.get("reasoning_budget_tokens")) for r in Proxy.seen})
     row = {"run": name, "task": task, "arm": arm, "round": number, "limit": limit, "seconds": seconds, "exit": code, "passed": passed,
-           "total": total, "own_tests": own_tests(work), "failed": failed, "budget_sent": budgets, "requests": len(Proxy.seen),
+           "total": total, "own_tests": own_tests(work), "failed": failed, "budget_sent": budgets, "requests": len(Proxy.seen), "guard": Proxy.guard,
            **summarize(folder / "log.jsonl")}
     with open(RESULTS, "a") as f:
         f.write(json.dumps(row) + "\n")
