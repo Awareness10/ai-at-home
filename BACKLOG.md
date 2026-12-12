@@ -2,10 +2,10 @@
 
 Next steps, most useful first. Measurements and background: `docs/qwen4.md` (current model) and `docs/inkling.md`.
 
-- **Qwen4: stop the print-values loop.** Round 1 of `bench/agent/` (table in `docs/qwen4.md`) has no winning
-  budget, but at 400 one run printed values for 7 minutes and never edited a file, as the budget message allows.
-  Try a message that only asks for an edit, at 400 and 800, first on `platformer` (an arm's JSON can set
-  `reasoning_budget_message` too), then on all tasks with two or more rounds. 1500 can be dropped.
+- **Qwen4: get to the first edit sooner** (results in `docs/qwen4.md`). Compare the current setup with: the
+  edit-only budget message plus a `systematic-debugging` that takes several reported bugs one at a time, easiest
+  first, each through to a fix. All tasks of `bench/agent/`, four rounds, 40 runs, at most 4 h 40 min: overnight.
+  `run.py` needs a way to give an arm its own skills folder. Then 400 against 800 with the winner; 1500 can go.
 - **Qwen4: is the overthinking from the heretic edit?** Run the same task on the original UD-Q4_K_XL
   (~25 GB download).
 - **Qwen4: Q8_0 n-gram table** (`--ple` with unsloth's `engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file`, 21.8 GB on

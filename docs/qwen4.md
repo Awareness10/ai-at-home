@@ -194,6 +194,14 @@ minutes). 1500 was the slowest and no better. At 400 the platformer run never ed
 but the thought was cut off before it got to a fix (42 of 48 thoughts), and each time it followed the second half
 of `reasoning_budget_message`, "or print the real values and run it". The last eight scripts printed the same output.
 
+**Edit-only message** (`platformer`, two runs each, same 7 minutes): "I edit the file now with my best fix so far, then
+run the tests" instead of "make the simplest edit, or print the real values" gave 4/10 and 8/10 at 400, 4/10 and 7/10
+at 800. Better than 4/10 and 1/10 with the old message, but one of the four still never edited the code.
+
+What those runs have in common is `systematic-debugging`: both runs without any edit followed it and tried to
+reproduce all three bugs first. The best `platformer` run (8/10) and the only complete `sheet` run (14/14) never
+loaded a skill. That is a hint from few runs, not proof. The skill says nothing about several bugs in one report.
+
 **Reply limit.** A tight budget can push the thinking elsewhere: one 400 run wrote 115,000 characters of
 analysis into a notes file through the shell, up to the old limit of 32,768 tokens (over 6 minutes). With
 `limit.output` 12288 that costs 2.4 minutes at most, and it fits in the 16,000 tokens opencode keeps free.

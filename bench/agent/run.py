@@ -130,9 +130,10 @@ def selftest(tasks):
 
 
 def summarize(log):
-    """What happened in a transcript: steps, tokens, tools, thinking."""
+    """What happened in a transcript: steps, tokens, tools, skills, seconds until the first edit of the code."""
     tools, steps, tokens, finish = collections.Counter(), 0, collections.Counter(), None
-    start, first_edit, thought = None, None, 0
+    start, first_edit, thought, skills = None, None, 0, []
+    work = log.parent / log.parent.name.split("-")[2]
     for line in log.read_text().splitlines():
         try:
             event = json.loads(line)
@@ -149,10 +150,16 @@ def summarize(log):
             thought += len(part.get("text", ""))
         elif event["type"] == "tool_use":
             tools[part.get("tool")] += 1
-            if part.get("tool") in ("edit", "write", "patch") and first_edit is None:
+            given = (part.get("state") or {}).get("input") or {}
+            if part.get("tool") == "skill":
+                skills.append(given.get("id"))
+            # tests and scripts in /tmp don't count
+            path = work / (given.get("path") or "")
+            if (part.get("tool") in ("edit", "write", "patch") and first_edit is None
+                    and path.is_relative_to(work) and not path.relative_to(work).parts[0].startswith("test")):
                 first_edit = round((when - start) / 1000)
     return {"steps": steps, "finish": finish, "output": tokens["output"], "reasoning": tokens["reasoning"],
-            "thought_chars": thought, "first_edit": first_edit, "tools": dict(tools)}
+            "thought_chars": thought, "first_edit": first_edit, "skills": skills, "tools": dict(tools)}
 
 
 def run(task, arm, override, limit, number):
