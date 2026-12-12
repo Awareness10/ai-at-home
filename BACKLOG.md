@@ -2,8 +2,10 @@
 
 Next steps, most useful first. Measurements and background: `docs/qwen4.md` (current model) and `docs/inkling.md`.
 
-- **Qwen4: agentic quality on real work** (the item below, now for Qwen4): compare effort `low` / `high` on
-  pass rate and time; watch for unfinished thinking, which the heretic edit makes slightly more common.
+- **Qwen4: agentic quality on real work** (the item below, now for Qwen4): the thinking budget of 400 rests on
+  four runs of one bug (`docs/qwen4.md`). Repeat on 3-5 different tasks, and try 800.
+- **Qwen4: is the overthinking from the heretic edit?** Run the same task on the original UD-Q4_K_XL
+  (~25 GB download).
 - **Qwen4: Q8_0 n-gram table** (`--ple` with unsloth's `engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file`, 21.8 GB on
   disk, no VRAM): unsloth reports ~6% lower KL on UD-Q4_K_XL. It stays on disk, so only disk space and a
   little more read I/O; measure with `bench/speed.py default` and a KL/needle check.
@@ -30,7 +32,6 @@ Next steps, most useful first. Measurements and background: `docs/qwen4.md` (cur
   A vocabulary shortlist (a community report claims 150 t/s on a 9070 XT with one) isn't in any public PR;
   watch for it.
 - **opencode: write big files in steps**: an `AGENTS.md` rule ("over ~200 lines: skeleton first, then one
-  feature per edit"), plus the `web-build` / `web-check` skills from the old lean agent (see
-  `docs/model-history.md`) if web work needs them.
+  feature per edit") if long files turn out to be a problem.
 - **opencode `headerTimeout`** (default 5 min): raise it if two sessions at once time out; with
   `--parallel 1` a queued request gets no headers until its turn.
