@@ -4,20 +4,23 @@
 # requires-python = ">=3.11"
 # dependencies = ["httpx==0.28.1", "trafilatura==2.3.1", "pypdf==6.20.0", "playwright==1.65.2"]
 # ///
-"""Minimal stdio MCP server with two research tools, modelled on Claude's WebSearch/WebFetch.
+"""Minimal stdio MCP server with three research tools, modelled on Claude's WebSearch/WebFetch.
 
   search(query, ...)  -> numbered results (title, URL, snippet) from local SearXNG,
                          falling back to DuckDuckGo Lite if SearXNG is down
   fetch(url, ...)     -> the page's main text as compact markdown, paged with offset,
                          falling back to a headless browser when blocked or JS-only
+  docs(library, query) -> current library docs and code examples from Context7. One call instead of
+                         the two tools of Context7's own MCP server, at a tenth of the prompt tokens
 
 llama-server prefixes tools with the server name, so with server "web" the model sees
-web_search and web_fetch.
+web_search, web_fetch and web_docs.
 """
 from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import re
 import socket
 import sys
@@ -105,6 +108,23 @@ TOOLS = [
                               "description": f"Max characters to return (default {DEFAULT_CHARS}, max 30000)"},
             },
             "required": ["url"],
+        },
+    },
+    {
+        "name": "docs",
+        "description": (
+            "Current documentation and code examples for a programming library, framework or CLI tool. "
+            "Use it before writing code against an API you are not sure about, and when a compiler or "
+            "runtime error says an API does not exist. One topic per call."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "library": {"type": "string",
+                            "description": "Library name (\"wgpu\"), or an ID from an earlier result (\"/gfx-rs/wgpu\")"},
+                "query": {"type": "string", "description": "What to look up, e.g. \"create a surface from a canvas\""},
+            },
+            "required": ["library", "query"],
         },
     },
 ]
@@ -514,6 +534,40 @@ def search(query: str, max_results: int = 8, time_range: str | None = None,
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------- docs (Context7)
+CONTEXT7 = "https://context7.com/api/v2/"
+DOCS_CHARS = 8_000
+
+
+def _context7(path: str, params: dict):
+    key = os.environ.get("CONTEXT7_API_KEY")  # optional: higher rate limits
+    r = httpx.get(CONTEXT7 + path, params=params, timeout=20, follow_redirects=True,
+                  headers={"Authorization": f"Bearer {key}"} if key else {})
+    if r.status_code == 429:
+        raise ToolError("The docs service is rate limited. Use web_search instead.")
+    if r.status_code >= 400:
+        raise ToolError(f"The docs service returned HTTP {r.status_code}. Use web_search instead.")
+    return r.json() if path == "libs/search" else r.text
+
+
+def docs(library: str, query: str) -> str:
+    library, others = library.strip(), []
+    if not library.startswith("/"):
+        libs = _context7("libs/search", {"libraryName": library, "query": query}).get("results", [])
+        if not libs:
+            raise ToolError(f"No docs found for '{library}'. Check the name, or use web_search.")
+        # An exact name wins; otherwise the service's own order (relevance) decides
+        libs.sort(key=lambda l: (l.get("title", "").lower() != library.lower()))
+        library, others = libs[0]["id"], [l["id"] for l in libs[1:4]]
+    text = _context7("context", {"libraryId": library, "query": query, "type": "txt"}).strip()
+    if not text:
+        raise ToolError(f"{library} has nothing on '{query}'. Rephrase, or use web_search.")
+    if len(text) > DOCS_CHARS:
+        text = text[:DOCS_CHARS].rsplit("\n", 1)[0] + "\n[... cut; ask a narrower question for more]"
+    head = f"Docs: {library}" + (f" (other matches: {', '.join(others)})" if others else "")
+    return f"{head}\n\n{text}"
+
+
 # ---------------------------------------------------------------- MCP stdio loop
 def _reply(msg_id, result=None, error=None):
     msg = {"jsonrpc": "2.0", "id": msg_id}
@@ -523,7 +577,7 @@ def _reply(msg_id, result=None, error=None):
 
 
 def main() -> None:
-    handlers = {"search": search, "fetch": fetch}
+    handlers = {"search": search, "fetch": fetch, "docs": docs}
     for line in sys.stdin:
         try:
             msg = json.loads(line)
