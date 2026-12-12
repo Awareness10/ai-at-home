@@ -23,7 +23,7 @@ should work as is; anything else needs retuning (see [docs/qwen4.md](docs/qwen4.
 Once set up (below):
 
 ```sh
-systemd-run --user --unit=ai --collect -p WorkingDirectory=$PWD ./run.sh   # start the server
+systemd-run --user --unit=ai --collect -p KillMode=mixed -p WorkingDirectory=$PWD ./run.sh   # start the server
 ./status.sh                                                                  # is it up? VRAM?
 opencode                                                                     # coding agent, in any project
 systemctl --user stop ai                                                     # stop

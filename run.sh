@@ -118,6 +118,10 @@ trap cleanup EXIT
 setsid ./llama.cpp/build/bin/llama-server "${args[@]}" "$@" &
 LLAMA_PID=$!
 trap 'kill -TERM "$LLAMA_PID" 2>/dev/null' INT TERM
-wait "$LLAMA_PID"; status=$?
-wait "$LLAMA_PID" 2>/dev/null
+# A trapped signal interrupts wait, so wait again until the server is really gone (VRAM freed).
+# "|| status" keeps set -e from ending the script at the interrupted wait.
+status=0; wait "$LLAMA_PID" || status=$?
+while kill -0 "$LLAMA_PID" 2>/dev/null; do
+  status=0; wait "$LLAMA_PID" || status=$?
+done
 exit "$status"

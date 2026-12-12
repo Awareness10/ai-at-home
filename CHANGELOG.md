@@ -4,6 +4,17 @@ Versions follow [semver](https://semver.org). A change of default model, of
 `run.sh` defaults or of the generated opencode config is a major bump, since
 anyone pulling gets a different setup.
 
+## v2.0.1 — 2026-12-12
+
+Clean shutdown of the server.
+
+- **`run.sh`**: waits until llama-server has really exited. `set -e` used to end
+  the script at the first interrupted `wait`, while the server was still
+  shutting down.
+- **README**: the `systemd-run` command sets `KillMode=mixed`. Without it,
+  llama-server gets TERM from both systemd and `run.sh`, and aborts its cleanup
+  ("Received second interrupt").
+
 ## v2.0.0 — 2026-12-09
 
 Qwen4-35B-A3B heretic replaces Inkling 2 Mini as the default model.
