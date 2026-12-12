@@ -18,8 +18,8 @@ if [[ ${LINK_OPENCODE:-1} == 1 ]]; then
   ln -sfn "$ROOT/opencode/opencode.json" ~/.config/opencode/opencode.json
   ln -sfn "$ROOT/opencode/cli.json" ~/.config/opencode/cli.json
   # A global AGENTS.md also keeps opencode from loading ~/.claude/CLAUDE.md instead
-  if [[ -e ~/.config/opencode/AGENTS.md && ! -L ~/.config/opencode/AGENTS.md ]]; then
-    echo "kept your own ~/.config/opencode/AGENTS.md (ours is opencode/AGENTS.md)" >&2
+  if [[ -e ~/.config/opencode/AGENTS.md && ! ~/.config/opencode/AGENTS.md -ef opencode/AGENTS.md ]]; then
+    echo "kept your own ~/.config/opencode/AGENTS.md: the model does not get the rules in opencode/AGENTS.md (copy what you want)" >&2
   else
     ln -sfn "$ROOT/opencode/AGENTS.md" ~/.config/opencode/AGENTS.md
   fi
