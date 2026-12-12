@@ -2,15 +2,10 @@
 
 Next steps, most useful first. Measurements and background: `docs/qwen4.md` (current model) and `docs/inkling.md`.
 
-- **Qwen4: thinking budget, in progress** (`bench/agent/`, five tasks with hidden tests). 8 of the 15 runs of
-  round 1 are done, stopped 2026-12-12; `bench/agent/run.py --report` shows them. Continue with the server
-  running (`HOST=127.0.0.1 ./run.sh`); finished runs are skipped, at most ~50 minutes are left:
-
-      bench/agent/run.py 'b400={"reasoning_budget_tokens": 400}' 'b800={"reasoning_budget_tokens": 800}' \
-        'b1500={"reasoning_budget_tokens": 1500}' --rounds 1 --limit 420
-
-  Then repeat with `--rounds 2` or more before changing the default of 400: the same setting scored 2/18 in a
-  trial and 18/18 in round 1 on `merge3`.
+- **Qwen4: stop the print-values loop.** Round 1 of `bench/agent/` (table in `docs/qwen4.md`) has no winning
+  budget, but at 400 one run printed values for 7 minutes and never edited a file, as the budget message allows.
+  Try a message that only asks for an edit, at 400 and 800, first on `platformer` (an arm's JSON can set
+  `reasoning_budget_message` too), then on all tasks with two or more rounds. 1500 can be dropped.
 - **Qwen4: is the overthinking from the heretic edit?** Run the same task on the original UD-Q4_K_XL
   (~25 GB download).
 - **Qwen4: Q8_0 n-gram table** (`--ple` with unsloth's `engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file`, 21.8 GB on

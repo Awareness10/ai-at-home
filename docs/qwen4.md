@@ -177,6 +177,23 @@ So this bug is at the edge of what the model can do alone, and six runs don't pr
 default because it acts more often and prints values instead of tracing code by hand. Small tasks (a one-file
 function with tests, a broken button on a page) went right the first time.
 
+**Five other tasks** (`bench/agent/`, 2026-12-12, one run each, 7 minutes at most, hidden tests passed; * = stopped
+at the limit):
+
+| Task | 400 | 800 | 1500 |
+|---|---|---|---|
+| `cents`: floats to whole cents in 7 modules | 16/16 | 16/16 | 16/16 |
+| `merge3`: three-way merge from a spec | 18/18 | 18/18* | 18/18* |
+| `pool`: three bugs in an async worker pool | 14/16 | 14/16 | 15/16 |
+| `sheet`: three bugs in a spreadsheet engine | 13/14 | 14/14 | 13/14* |
+| `platformer`: three physics bugs (untouched: 4/10) | 4/10* | 1/10* | 3/10* |
+| Total time | 1606 s | 1541 s | 1749 s |
+
+The scores are too close to pick a winner from one run each (400 also scored 2/18 in a trial of `merge3`, with 8
+minutes). 1500 was the slowest and no better. At 400 the platformer run never edited a file: it found the causes,
+but the thought was cut off before it got to a fix (42 of 48 thoughts), and each time it followed the second half
+of `reasoning_budget_message`, "or print the real values and run it". The last eight scripts printed the same output.
+
 **Reply limit.** A tight budget can push the thinking elsewhere: one 400 run wrote 115,000 characters of
 analysis into a notes file through the shell, up to the old limit of 32,768 tokens (over 6 minutes). With
 `limit.output` 12288 that costs 2.4 minutes at most, and it fits in the 16,000 tokens opencode keeps free.
