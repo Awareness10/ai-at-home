@@ -2,10 +2,14 @@
 
 Next steps, most useful first. Measurements and background: `docs/qwen4.md` (current model) and `docs/inkling.md`.
 
-- **Qwen4: get to the first edit sooner** (results in `docs/qwen4.md`). Compare the current setup with: the
-  edit-only budget message plus a `systematic-debugging` that takes several reported bugs one at a time, easiest
-  first, each through to a fix. All tasks of `bench/agent/`, four rounds, 40 runs, at most 4 h 40 min: overnight.
-  `run.py` needs a way to give an arm its own skills folder. Then 400 against 800 with the winner; 1500 can go.
+- **Qwen4: consistent agent runs** (why: `docs/agent-research.md`, our runs: `docs/qwen4.md`), in this order:
+  1. Room to think: budget 400 against 4096-8192, 20 minutes per run instead of 7, same tasks.
+  2. A small opencode plugin: after ~8 calls without an edit or new output, tell the model to edit; when it stops
+     after an edit, run the project's checks and send failures back (at most 3 times).
+  3. `AGENTS.md` per project with the exact build, test, run and lint commands; at most 3-4 skills, with
+     `systematic-debugging` taking several bugs one at a time.
+  4. Tasks for `bench/agent/` that need the command line: a Rust build with errors, a git branch/commit/merge conflict.
+  5. Then the opencode LoRA (35% fewer tokens by its card) and the original model instead of heretic.
 - **Qwen4: is the overthinking from the heretic edit?** Run the same task on the original UD-Q4_K_XL
   (~25 GB download).
 - **Qwen4: Q8_0 n-gram table** (`--ple` with unsloth's `engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file`, 21.8 GB on
