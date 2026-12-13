@@ -1,0 +1,5 @@
+"""Three-way merge of lists of lines. See README.md."""
+
+
+def merge3(base, ours, theirs):
+    raise NotImplementedError

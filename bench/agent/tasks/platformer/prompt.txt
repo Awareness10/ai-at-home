@@ -1,0 +1,7 @@
+Players of this platformer report three problems:
+
+1. After a long fall the player sometimes drops straight through a thin floor.
+2. Landing while walking sometimes stops the player dead, as if there were an invisible wall on flat ground.
+3. The jump is higher on a 144 Hz screen than on a 30 Hz one, so some ledges are only reachable for some players.
+
+Find the causes and fix them without changing how the game feels otherwise (README.md has the rules). Add regression tests and make sure all tests pass (python -m unittest).

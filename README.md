@@ -33,7 +33,10 @@ systemctl --user stop ai                                                     # s
   or run `scripts/mdns-alias.sh` and open http://llm.local:8080.
 - **opencode**: the default model is `llama/qwen4-35b-a3b`. Thinking effort: `ctrl+p` → variant
   (`off` / `low` / `high` / `xhigh`; default `high`, Qwen's recommendation for agent work).
-  Each step may think for at most 400 tokens (6144 with `xhigh`, for design questions). The model loads a skill
+  Each step may think for at most 8192 tokens. The `guard` plugin (`opencode/plugins/guard`) runs the project's
+  tests when the model stops after an edit, and sends failures back to it. It finds the command in Makefile,
+  package.json, Cargo.toml or a Python test folder; a line ``Check: `make lint test` `` in the project's `AGENTS.md`
+  sets your own. The model loads a skill
   by itself; force one with `@systematic-debugging` etc. in your message. Web pages are checked by the `browser` subagent.
 - **Any OpenAI client**: base URL `http://localhost:8080/v1`, any API key.
 

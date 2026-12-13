@@ -4,6 +4,9 @@
   "skills": [
     "@ROOT@/opencode/skills"
   ],
+  "plugins": [
+    "@ROOT@/opencode/plugins/guard"
+  ],
   "permissions": [
     {
       "action": "webfetch",
@@ -149,7 +152,7 @@
   },
   "compaction": {
     "background": false,
-    "buffer": 16000,
+    "buffer": 24000,
     "keep": {
       "tokens": 15000
     }
@@ -179,14 +182,14 @@
           },
           "limit": {
             "context": 131072,
-            "output": 12288
+            "output": 20480
           },
           "options": {
             "temperature": 1.0,
             "top_p": 0.95,
             "top_k": 20,
             "min_p": 0,
-            "reasoning_budget_tokens": 400,
+            "reasoning_budget_tokens": 8192,
             "reasoning_budget_message": "\n\nThat is enough thinking. Tracing by hand does not settle this. I act now: make the simplest edit, or print the real values and run it.\n"
           },
           "variants": {
@@ -200,8 +203,7 @@
               "reasoningEffort": "high"
             },
             "xhigh": {
-              "reasoningEffort": "xhigh",
-              "reasoning_budget_tokens": 6144
+              "reasoningEffort": "xhigh"
             }
           },
           "attachment": false,

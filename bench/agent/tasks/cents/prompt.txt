@@ -1,0 +1,1 @@
+Customers see invoices that are off by a cent. Change this shop to calculate with whole cents instead of floats, in all modules, as described under "Money" in README.md. The files in data/ are from the current version and must keep working. Update the tests, add new ones, and make sure all tests pass (python -m unittest).

@@ -1,0 +1,6 @@
+[
+  {"sku": "PEN", "name": "Pen", "price": 1.15, "tax_rate": "25"},
+  {"sku": "BOOK", "name": "Notebook", "price": 19.9},
+  {"sku": "TEA", "name": "Green tea", "price": 4.35, "tax_rate": "15"},
+  {"sku": "LAMP", "name": "Desk lamp", "price": 1249, "tax_rate": "25"}
+]

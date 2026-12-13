@@ -1,0 +1,7 @@
+Users of this spreadsheet engine report three problems:
+
+1. After changing an input, a total is sometimes wrong, and it corrects itself when they edit something else.
+2. A cell shows #CYCLE! although nothing refers to itself. It happens in sheets they have been editing for a while, not in fresh ones.
+3. When they fix a circular reference, other cells keep showing #CYCLE!.
+
+Find the causes and fix them. README.md describes how it should behave. Add regression tests and make sure all tests pass (python -m unittest).

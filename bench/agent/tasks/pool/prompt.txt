@@ -1,0 +1,7 @@
+This worker pool misbehaves in production:
+
+1. After a while it stops starting new tasks, although nothing is running anymore.
+2. drain() sometimes resolves while a task is still being retried.
+3. A task that was cancelled while it waited in the queue still runs.
+
+Find the causes and fix them. README.md describes how it should behave. Add regression tests and make sure all tests pass (npm test).

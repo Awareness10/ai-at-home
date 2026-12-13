@@ -1,0 +1,7 @@
+{
+  "name": "pool",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "src/pool.js",
+  "scripts": { "test": "node --test" }
+}

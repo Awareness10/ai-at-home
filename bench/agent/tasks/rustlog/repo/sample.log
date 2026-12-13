@@ -1,0 +1,7 @@
+12:00:01 INFO web: started
+12:00:02 DEBUG db: connect
+12:00:05 WARN db: slow query: 3 s
+this line is broken
+12:00:09 ERROR web: timeout
+
+12:01:00 INFO auth: login
