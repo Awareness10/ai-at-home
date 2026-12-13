@@ -56,7 +56,7 @@ Other checks: `bench/speed.py` (tokens/s and VRAM), `bench/longctx.py` (finds a 
 ## Round 3: effort `low`, Swift and heretic v3
 
 2026-12-13, settings of v3.1.0 (8192 tokens per thought, `guard` plugin), 20 minutes per run. Only the model or the effort
-differs. All files are UD-Q4_K_XL.
+differs, except that 3 of the 12 hard runs of v2 `high` (from the night before) ran without the plugin. All files are UD-Q4_K_XL.
 
 **Why these**: in round 2 the hard runs took 11 minutes on average and a third hit the limit, so the next gain had to come
 from less thinking for the same result. What we had read is in [agent-research.md](agent-research.md).
@@ -80,7 +80,7 @@ from less thinking for the same result. What we had read is in [agent-research.m
 | Small command line tasks | v2 `high` | Swift `high` | Swift `xhigh` | v3 `high` |
 |---|---|---|---|---|
 | `rustlog` (of 15), `gitmerge` (of 14), one run each | 15, 14 | 15, 14 | 15, 14 | 15, 14 |
-| `cwords` (of 15) | 15, 14, 14, 14, 14, 14 | 13 | 12, 14, 14, 13, 14 | 10 |
+| `cwords` (of 15), v2: one run in round 2, then five more | 15, 14, 14, 14, 14, 14 | 13 | 12, 14, 14, 13, 14 | 10 |
 
 **Could it be chance?** Difference to v2 `high` on the three hard tasks, with a permutation test within each task
 (p = how often shuffled labels give a difference at least this large; below 0.05 is usually taken as real):
@@ -94,7 +94,7 @@ from less thinking for the same result. What we had read is in [agent-research.m
 
 - **Swift's time saving is real, its score lead is not shown.** Between its two efforts, `xhigh` is slower (+133 s, p = 0.013)
   and its 3 points more can be chance (p = 0.48).
-- Swift is a bit weaker on `cwords` (13.4 against 14.2 on average) and at `xhigh` uneven on `sheet` (10 to 14). It misses
+- Swift is a bit weaker on `cwords` (`xhigh` 13.4 on average of 5 runs, v2 14.2 of 6) and at `xhigh` uneven on `sheet` (10 to 14). It misses
   `test_bad_formula_changes_nothing` (a rejected formula must leave the sheet as it was) in 7 of 8 runs, v2 `high` in 1 of 4.
 - `test_empty_file` in `cwords` fails with almost every setting: the model doesn't try an empty file by itself.
 - v3 had the lowest average, mostly because of `sheet`.
@@ -156,7 +156,8 @@ settings; the C project (`make check` with AddressSanitizer) 14 or 15 of 15. The
   no better, and 11-12 of 14 on `sheet` with the strictest version. The v3.0.0 rules and skills stay.
 - A last step "compare your work with the request" before the end: 14 runs, no hidden test gained in the 11 where it can be
   scored, 30-50% more time. (The three git runs were complete at the end, snapshots don't show when.)
-- Effort `low` with 8192: 15/16, 13/14, 10/10 in one run per task. The longer test is round 3.
+- Effort `low` with 8192: 15/16, 13/14, 10/10 in one run per task, two to five times faster on `pool` and the small tasks.
+  The longer test is round 3.
 - The [opencode LoRA](https://huggingface.co/harness-hub/Qwen4-35B-A3B-opencode-adapted-xhigh-preview)
   (`scripts/lora_to_gguf.py`, effort `xhigh`): 14/16, 13/14, 4/10 and slower. It was trained on the original model, not heretic.
   Note: llama-server applies a LoRA at scale 1 to requests that don't name it, also with `--lora-init-without-apply`.
@@ -216,13 +217,13 @@ reproduce all three bugs first. The best `platformer` run (8/10) and the only co
 loaded a skill. That is a hint from few runs, not proof. The skill says nothing about several bugs in one report.
 
 What did not help alone: effort `low`, and rules such as "think briefly". What helped most was a design: the only early
-run that finished had 10 lines on when the swim code should act and when not.
+run that finished had 10 lines on when the swim code should act and when not. For a hard problem, write those lines yourself or ask for them first.
 
 ## Limits of these numbers
 
 - Few runs: 12 on the hard tasks per setting in round 3. Differences of a few points in the score can't be seen with that.
 - The old default is `r8192` + `keep8k`, from the night before the other columns of round 3, with the same settings. Part of it
-  ran without the `guard` plugin.
+  ran without the `guard` plugin (3 of the 12 hard runs).
 - The tasks are small (up to ~300 lines), and we wrote them ourselves. Long sessions in large projects, and anything but
   coding, are not measured.
 - Not tested: v2 at `xhigh`, larger quants, a newer llama.cpp.

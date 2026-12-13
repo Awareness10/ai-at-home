@@ -7,7 +7,7 @@ coding agent in [opencode](https://opencode.ai). The model is **Swift-Qwen4-35B-
 
 | | |
 |---|---|
-| Generation | ~104 tok/s on code, ~90 on prose (~80-85 with 120K+ tokens in context) |
+| Generation | ~104 tok/s on code, ~90 on prose (~65-85 with 120K+ tokens in context) |
 | Prompt processing | ~1,600 tok/s, flat up to 128K |
 | Context | 128K tokens (192K and 256K possible with slower prompt processing) |
 | Hard coding tasks | 95% of hidden tests passed, 6 minutes on average ([how we test](docs/benchmarking.md)) |

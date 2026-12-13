@@ -18,7 +18,7 @@ models:
         sha256: "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
         size: 11520258240
 
-  # MODEL=qwen4-v2, the default until v3.1.0
+  # MODEL=qwen4-v2, the default up to and including v3.1.0
   qwen4-35b-a3b:
     dest: models/qwen4-35b-a3b
     files:

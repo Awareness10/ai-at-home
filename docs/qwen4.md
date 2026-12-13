@@ -1,7 +1,7 @@
 # Qwen4-35B-A3B heretic on 16 GB
 
-Since 2026-12-13 we run the **Swift** finetune of this model. Same architecture, sizes, speed and settings, so everything
-below holds for both. Why we switched, and all agent tests: [benchmarking.md](benchmarking.md).
+Since 2026-12-13 we run the **Swift** finetune of this model. Same architecture, sizes and settings, and about the same speed.
+The measurements below are from v2; those of Swift are in benchmarking.md (slower in one sample at 123K tokens). Why we switched, and all agent tests: [benchmarking.md](benchmarking.md).
 
 How the current setup was found, what each setting does, and what didn't work. Measured 2026-12-09 on an
 RTX 4070 Ti SUPER 16 GB (~1.1 GB used by the desktop and Sunshine), Ryzen 7 7700X, 32 GB DDR5, llama.cpp

@@ -5,7 +5,7 @@
 #   MODEL=qwen4    (default) Swift-Qwen4-35B-A3B Uncensored Heretic, UD-Q4_K_XL: 35B MoE (3B active) with a
 #                  20B n-gram table read from disk on demand; part of the experts in RAM; built-in MTP drafter.
 #                  Swift is Qwen4 trained to think less, see docs/benchmarking.md
-#   MODEL=qwen4-v2 the default until v3.1.0: Qwen4-35B-A3B Uncensored Heretic v2, same settings, effort high
+#   MODEL=qwen4-v2 the default up to and including v3.1.0: Qwen4-35B-A3B Uncensored Heretic v2, same settings, effort high
 #   MODEL=inkling  Inkling 2 Mini Uncensored IQ3_S (26B MoE, 3.4B active), fully on the GPU, DSpark drafter
 #
 # Needs llama.cpp from scripts/build-llama.sh and the files in model.yml.

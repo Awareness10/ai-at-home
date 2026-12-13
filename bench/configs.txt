@@ -30,8 +30,10 @@ q4-64k-d2-s25-c8300      CPU_MOE=41 MOE_CACHE=8300 CTX=65536 DRAFT_N=2 MOE_CPU_S
 q4-192k-ub1024-d2-s25-c5000 CPU_MOE=41 MOE_CACHE=5000 CTX=196608 UBATCH=1024 DRAFT_N=2 MOE_CPU_SHARE=0.25
 q4-256k-ub512-d2-s25-c4500  CPU_MOE=41 MOE_CACHE=4500 CTX=262144 UBATCH=512 DRAFT_N=2 MOE_CPU_SHARE=0.25
 
-# One change each from the defaults (128K, ub 2048, cache 6500, 2 drafts, CPU share 0.5)
-q4-v2                    MODEL=qwen4-v2  # heretic v2, the default until v3.1.0
+# The model before Swift, the default up to and including v3.1.0
+q4-v2                    MODEL=qwen4-v2
+
+# Results of 2026-12-09 are with v2. One change each from the defaults (128K, ub 2048, cache 6500, 2 drafts, CPU share 0.5)
 q4-share0                MOE_CPU_SHARE=0
 q4-share25               MOE_CPU_SHARE=0.25
 q4-draft3                DRAFT_N=3
