@@ -26,6 +26,7 @@ async function run(files, steps, options = {}) {
   }
   fs.writeFileSync(path.join(dir, 'opencode.json'), JSON.stringify(config))
   const env = { ...process.env, OPENCODE_CONFIG: path.join(dir, 'opencode.json') }
+  delete env.GIT_EDITOR
   for (const name of ['CONFIG', 'DATA', 'STATE', 'CACHE']) {
     env[`XDG_${name}_HOME`] = path.join(dir, name)
     fs.mkdirSync(env[`XDG_${name}_HOME`])
@@ -69,4 +70,9 @@ test('asks once for a comparison with the request', { skip }, async () => {
     [write('a.txt', '1'), write('a.txt', '2'), write('a.txt', '3'), { text: 'done' }, write('a.txt', '4'), { text: 'done' }], { review: 3 })
   assert.equal(requests.length, 6)
   assert.match(last, /request/)
+})
+
+test('commands never wait for an editor, a pager or a password', { skip }, async () => {
+  const { last } = await run({}, [sh('echo "$GIT_EDITOR/$GIT_PAGER/$GIT_TERMINAL_PROMPT"'), { text: 'answer' }])
+  assert.match(last, /true\/cat\/0/)
 })
