@@ -23,3 +23,18 @@ are the authors' own and mostly from few runs. "Summary" means read through an a
   before the end. The hooks are in opencode 2.5.0: `tool.hook("execute.after")` and `session.hook("experimental.idle")`.
 - The command line itself works: 6 of 737 tool calls failed in our 19 runs (and one trial). But 199 of 362 shell calls
   were improvised scripts and only 84 ran the tests.
+
+## Second round (2026-12-13)
+
+| Finding | Source |
+|---|---|
+| Swift-Qwen4: a finetune with about half the thinking tokens and better agent scores, meant for `xhigh` (their numbers) | [card](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B) |
+| Without a time or token cap the original scores higher on Terminal-Bench, 79.55% against ~77.12%: Swift's gain comes mostly from the caps | [thread 12](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B/discussions/12) |
+| At effort `high` ~45% less thinking (median) with the same accuracy, one user | [thread 8](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B/discussions/8) |
+| Heretic version of Swift: 3 of 208 refused, MMLU 81.45 (ours: 17 of 208, 80.5) | [card](https://huggingface.co/OS-Software/Swift-Qwen4-35B-A3B-Uncensored-Heretic-GGUF) |
+| Heretic v3: 2 of 208 refused, MMLU 81.51, HumanEval 92.48 (ours: 93.90) | [card](https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF) |
+| `presence_penalty` 1.5 stops thoughts that repeat themselves, but adds stray Chinese words. Our transcripts at 8192 have no such loops, so not tested | [thread 123](https://huggingface.co/Qwen/Qwen4-35B-A3B/discussions/123) |
+| Larger quants: reports contradict each other | [74](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/discussions/74), [16](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/discussions/16) |
+
+We have a time limit too, the user's patience, so a model that needs fewer tokens helps here. Our own comparison is in
+[benchmarking.md](benchmarking.md).

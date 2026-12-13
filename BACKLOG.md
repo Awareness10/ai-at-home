@@ -1,9 +1,14 @@
 # Backlog
 
-Next steps, most useful first. Measurements and background: `docs/qwen4.md` (current model) and `docs/inkling.md`.
+Next steps, most useful first. Measurements and background: `docs/benchmarking.md` (agent tests), `docs/qwen4.md` (current model) and `docs/inkling.md`.
 
-- **Qwen4: effort `low` as default?** Scores like `high` in one run per task, often twice as fast (`docs/qwen4.md`).
-  Needs 3 more rounds of `pool`, `sheet`, `platformer` (about 2 hours).
+- **Qwen4: Swift `high` or `xhigh`?** `high` is a third faster, `xhigh` scored 3 points more, which can be chance
+  (`docs/benchmarking.md`). 8 more rounds each would tell (about 4 hours).
+- **Qwen4: rules in the README that the model never checks**, the most common miss. An `AGENTS.md` rule "try every rule of
+  the README once" is worth a test.
+- **llama.cpp update**: d521ac526 (faster sparse attention with a quantized KV cache) is newer than our build. Compare
+  with `bench/speed.py`. [Issue 34508](https://github.com/ggml-org/llama.cpp/issues/34508) reports wrong output from the
+  in-graph expert cache, not reproduced upstream (`LLAMA_MOE_CACHE_IN_GRAPH=0` turns it off).
 - **Qwen4: stop when done.** At 8192 the code is often right minutes before the run ends. Telling it to stop made it
   careless, so look for a signal in code: the project's check passed and N steps without an edit.
 - **`AGENTS.md` per project** with the exact build, test, run and lint commands, and a `Check:` line for the guard plugin.

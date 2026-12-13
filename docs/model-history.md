@@ -1,6 +1,6 @@
 # Model history
 
-Models this repo ran before Qwen4-35B-A3B, what we learned from each, and where their code lives
+Models this repo ran before the current one, what we learned from each, and where their code lives
 now. Same machine throughout: RTX 4070 Ti SUPER 16 GB, Ryzen 7 7700X, 32 GB DDR5, CachyOS.
 The current setup is in [qwen4.md](qwen4.md); Inkling 2 Mini still runs with `MODEL=inkling` ([inkling.md](inkling.md)).
 
@@ -10,9 +10,10 @@ The current setup is in [qwen4.md](qwen4.md); Inkling 2 Mini still runs with `MO
 | 2026-11-15 → 11-22 | Qwen3.6-35B-A3B "heretic" (Q4_K_M 21.8 GB) | 25 of 40 expert blocks in RAM, MTP drafter | 96 / 79 | 128K | Fast, but weaker on agentic benchmarks than Qwen3.8 / Inkling |
 | 2026-11-15 → 11-22 | Qwen3.8-27B heretic (dense IQ3_S 12.2 GB) | Fully on the GPU, MTP drafter | 78 / 56 | 48K (32K under the router) | Context tight for opencode; Inkling ties it on benchmarks and runs faster |
 | 2026-11-22 → 12-09 | Inkling 2 Mini (AtomicChat uncensored IQ3_S 13.3 GB) | Fully on the GPU, DSpark drafter | 82 / 59 (99 / 69 on llama.cpp `5e01c729d`) | 48K | Qwen4 is as fast with 128K context; still available as `MODEL=inkling` |
-| 2026-12-09 → | **Qwen4-35B-A3B** heretic v2 (UD-Q4_K_XL 24.7 GB + 11.5 GB n-gram table) | Experts in RAM + 6.5 GB GPU expert cache, n-gram table on disk, MTP | 104 / 90 | 128K | current |
+| 2026-12-09 → 12-13 | Qwen4-35B-A3B heretic v2 (UD-Q4_K_XL 24.7 GB + 11.5 GB n-gram table) | Experts in RAM + 6.5 GB GPU expert cache, n-gram table on disk, MTP | 104 / 90 | 128K | Swift does the same work in about half the time; still available as `MODEL=qwen4-v2` |
+| 2026-12-13 → | **Swift-Qwen4-35B-A3B** heretic (same format and size) | The same, effort `xhigh` | 104 / 89 | 128K | current, see [benchmarking.md](benchmarking.md) |
 
-The one-shot comparison of the last two (same "3D world in one HTML file" prompt, `bench/oneshot/`):
+The one-shot comparison of Qwen3.8 and Inkling (same "3D world in one HTML file" prompt, `bench/oneshot/`):
 Inkling worked on the first try (174 s with the drafter); Qwen3.8 was faster (122 s) but produced a blank
 page (a default import of `OrbitControls`, fixed by hand in `bench/oneshot/results/`).
 
