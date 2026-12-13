@@ -143,6 +143,59 @@ loop. opencode compacts at its context limit minus its buffer, so set `limit.con
 - The VRAM cache is allocated in full at start, so the "VRAM after load" is the peak; 7000 MiB peaked at
   15.65 GB, too close to the ~15.8 GB at which the lock screen froze once.
 
+## opencode: 400 or 8192 tokens per thought
+
+Measured in the night to 2026-12-13 with `bench/agent/`: hidden tests, 20 minutes per run, opencode 2.5.0. This
+replaces the choice of 400 in the next section, which came from runs of 7-9 minutes.
+
+**Three tasks with hard bugs**, hidden tests passed per run:
+
+| Task (untouched) | 400, v3.0.0 | 3072 | 8192, same rules | 8192, other rules |
+|---|---|---|---|---|
+| `pool` (7/16) | 14, 15, 15 | 14, 14 | 16, 13, 16, 15 | 15, 15, 14, 14 |
+| `sheet` (3/14) | 14, 13, **3** | 13, 13 | 13, 13, 14, 11 | 13, 13, 12, 11 |
+| `platformer` (4/10) | 7, 7, **4** | 7, 6 | 10, 10, 7, 10 | 10, 10, 10 |
+
+| | 400 (9 runs) | 8192, same rules (12 runs) |
+|---|---|---|
+| Everything right | 1 | 6 |
+| Hidden tests passed, average | 74% | 92% |
+| Worst run | 3 of 14 | 7 of 10 |
+| Ended at the 80-step limit | 5 | 0 |
+| Stopped at 20 minutes | 0 | 4 |
+| Time, average | 506 s | 683 s |
+
+- The two bad runs at 400 (3/14 and 4/10) used all 80 steps on scripts and never changed the code. No run at 8192 did.
+- `platformer` was solved completely in 6 of 7 runs at 8192 (without the LoRA) and in none of 5 below that. On `pool` and `sheet` the scores
+  are alike apart from the one bad run.
+- 90% of the thoughts that end by themselves are shorter than ~2700 tokens. But cutting at 3072 gave the scores of 400:
+  the few long thoughts are where hard bugs get solved.
+- At 8192 the code was often right long before the run ended (`platformer` at 279 s of 378 s, 808 s of 1200 s).
+  `bench/agent/timeline.py` shows this per run.
+
+**Command line tasks**, one run per setting: the Rust project (build errors, missing feature, commit) 15/15 except one 14/15
+at effort `low`; the git task (merge with conflicts, delete a branch, fix on a new branch) 14/14 in all seven
+settings; the C project (`make check` with AddressSanitizer) 14 or 15 of 15. They take 1-4 minutes. The budget makes no difference.
+
+**What did not help** (in the column "other rules", or on its own):
+
+- Shorter `AGENTS.md` with "use the project's commands, edit early, stop when done" and five instead of seven skills:
+  no better, and 11-12 of 14 on `sheet` with the strictest version. The v3.0.0 rules and skills stay.
+- A last step "compare your work with the request" before the end: 14 runs, no hidden test gained in the 11 where it can be
+  scored, 30-50% more time. (The three git runs were complete at the end, snapshots don't show when.)
+- Effort `low` with 8192: scores like `high` (15/16, 13/14, 10/10) and two to five times faster on `pool` and the small
+  tasks. One run per task, so worth a longer test.
+- The [opencode LoRA](https://huggingface.co/harness-hub/Qwen4-35B-A3B-opencode-adapted-xhigh-preview)
+  (`scripts/lora_to_gguf.py`, effort `xhigh`): 14/16, 13/14, 4/10 and slower. It was trained on the original model, not heretic.
+  Note: llama-server applies a LoRA at scale 1 to requests that don't name it, also with `--lora-init-without-apply`.
+
+**`guard` plugin**: in these runs its reminders fired in 3 of the runs at 3072 or 8192 and a failing check was never needed, because
+the model ran the tests itself. So its effect on scores is not shown. What it does fix: `git rebase --continue` opened an
+editor and blocked a run for 120 s.
+
+Limits of these numbers: few runs, small projects (up to ~300 lines), tasks written by us, and the 8192 runs partly with the
+plugin and the 400 runs without.
+
 ## opencode: prompt size, thinking budget, skills
 
 Measured 2026-12-12 with a logging proxy between opencode 2.5.0 and llama-server.
@@ -173,8 +226,8 @@ ground), fresh session, scored with hidden tests:
 | 400 | 20 min | 146 | yes | yes | no, kept polishing a test |
 | 400 | 15 min | 54 | no | - | no |
 
-So this bug is at the edge of what the model can do alone, and six runs don't prove a difference. 400 is the
-default because it acts more often and prints values instead of tracing code by hand. Small tasks (a one-file
+So this bug is at the edge of what the model can do alone, and six runs don't prove a difference. 400 was the
+default in v3.0.0 because it acts more often and prints values instead of tracing code by hand. Small tasks (a one-file
 function with tests, a broken button on a page) went right the first time.
 
 **Five other tasks** (`bench/agent/`, 2026-12-12, one run each, 7 minutes at most, hidden tests passed; * = stopped
@@ -207,8 +260,8 @@ analysis into a notes file through the shell, up to the old limit of 32,768 toke
 `limit.output` 12288 that costs 2.4 minutes at most, and it fits in the 16,000 tokens opencode keeps free.
 
 What did not help alone: effort `low`, and rules such as "think briefly". What helps most is a design: the
-only early run that finished had 10 lines on when the swim code should act and when not. Use `xhigh` (6144
-tokens) or your own words for that.
+only early run that finished had 10 lines on when the swim code should act and when not. Use `xhigh`
+or your own words for that.
 
 **Step limit.** `steps: 80` ends a run that goes in circles with a status report; any reply continues it. In
 one run the model had a correct fix after ~70 steps and spent 75 more on a test it could not get to fail on

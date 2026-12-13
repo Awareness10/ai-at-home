@@ -2,14 +2,11 @@
 
 Next steps, most useful first. Measurements and background: `docs/qwen4.md` (current model) and `docs/inkling.md`.
 
-- **Qwen4: consistent agent runs** (why: `docs/agent-research.md`, our runs: `docs/qwen4.md`), in this order:
-  1. Room to think: budget 400 against 4096-8192, 20 minutes per run instead of 7, same tasks.
-  2. A small opencode plugin: after ~8 calls without an edit or new output, tell the model to edit; when it stops
-     after an edit, run the project's checks and send failures back (at most 3 times).
-  3. `AGENTS.md` per project with the exact build, test, run and lint commands; at most 3-4 skills, with
-     `systematic-debugging` taking several bugs one at a time.
-  4. Tasks for `bench/agent/` that need the command line: a Rust build with errors, a git branch/commit/merge conflict.
-  5. Then the opencode LoRA (35% fewer tokens by its card) and the original model instead of heretic.
+- **Qwen4: effort `low` as default?** Scores like `high` in one run per task, often twice as fast (`docs/qwen4.md`).
+  Needs 3 more rounds of `pool`, `sheet`, `platformer` (about 2 hours).
+- **Qwen4: stop when done.** At 8192 the code is often right minutes before the run ends. Telling it to stop made it
+  careless, so look for a signal in code: the project's check passed and N steps without an edit.
+- **`AGENTS.md` per project** with the exact build, test, run and lint commands, and a `Check:` line for the guard plugin.
 - **Qwen4: is the overthinking from the heretic edit?** Run the same task on the original UD-Q4_K_XL
   (~25 GB download).
 - **Qwen4: Q8_0 n-gram table** (`--ple` with unsloth's `engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file`, 21.8 GB on

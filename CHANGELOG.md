@@ -4,6 +4,20 @@ Versions follow [semver](https://semver.org). A change of default model, of
 `run.sh` defaults or of the generated opencode config is a major bump, since
 anyone pulling gets a different setup.
 
+## Unreleased
+
+Room to think, and a plugin that keeps the model on course.
+
+- **Upgrading**: `./setup.sh && opencode service restart`.
+- **Thinking budget**: 8192 tokens per step instead of 400, also with `xhigh`.
+  With 400, two of nine runs on hard bugs ended without any fix. Simple tasks
+  take about as long as before, hard ones can take 10-20 minutes.
+- **Reply limit**: 20,480 tokens, because thinking counts towards it.
+- **`guard` plugin**: runs the project's tests when the model stops after an
+  edit, reminds it when it only runs commands, and keeps git from opening an
+  editor, which blocked a run for two minutes.
+- **`bench/agent/`**: eight tasks with hidden tests to compare settings.
+
 ## v3.0.0 — 2026-12-12
 
 opencode tuned for Qwen4: half the fixed prompt, less overthinking, skills.
