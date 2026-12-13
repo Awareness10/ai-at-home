@@ -173,7 +173,7 @@
       },
       "models": {
         "qwen4-35b-a3b": {
-          "name": "Qwen4-35B-A3B heretic (local, 128K)",
+          "name": "Swift-Qwen4-35B-A3B heretic (local, 128K)",
           "tool_call": true,
           "reasoning": true,
           "temperature": true,

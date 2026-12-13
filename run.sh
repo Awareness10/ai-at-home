@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Start llama-server (OpenAI API + web UI on :8080) with one of two tuned models, plus the local SearXNG
+# Start llama-server (OpenAI API + web UI on :8080) with one of the tuned models, plus the local SearXNG
 # search engine and the web/browser tools. Measurements: docs/qwen4.md and docs/inkling.md.
 #
-#   MODEL=qwen4    (default) Qwen4-35B-A3B Uncensored Heretic v2, UD-Q4_K_XL: 35B MoE (3B active) with a
-#                  20B n-gram table read from disk on demand; part of the experts in RAM; built-in MTP drafter
+#   MODEL=qwen4    (default) Swift-Qwen4-35B-A3B Uncensored Heretic, UD-Q4_K_XL: 35B MoE (3B active) with a
+#                  20B n-gram table read from disk on demand; part of the experts in RAM; built-in MTP drafter.
+#                  Swift is Qwen4 trained to think less, see docs/benchmarking.md
+#   MODEL=qwen4-v2 the default until v3.1.0: Qwen4-35B-A3B Uncensored Heretic v2, same settings, effort high
 #   MODEL=inkling  Inkling 2 Mini Uncensored IQ3_S (26B MoE, 3.4B active), fully on the GPU, DSpark drafter
 #
 # Needs llama.cpp from scripts/build-llama.sh and the files in model.yml.
@@ -14,7 +16,7 @@
 #   SPEC=1        speculative decoding (0 = off)
 #   DRAFT_N       draft tokens per step (qwen4: 2, inkling: 3)
 #   EFFORT        default thinking effort for requests without reasoning_effort
-#                 (qwen4: high / xhigh / low / off; inkling: none/minimal/low/medium/high/xhigh)
+#                 (qwen4: xhigh / high / low / off, default xhigh, qwen4-v2: high; inkling: none/minimal/low/medium/high/xhigh)
 #   ALIAS         model name in /v1/models (opencode's model id): qwen4-35b-a3b / inkling-2-mini
 #   THREADS=8, CACHE_RAM=4096 (MiB of saved conversation states), LOAD_MODE=auto (mmap; see
 #                 docs/model-history.md for the out-of-memory kill that "none" caused)
@@ -52,10 +54,15 @@ common=(
 )
 
 case $MODEL in
-qwen4)
-  D=models/qwen4-35b-a3b
+qwen4 | qwen4-v2)
+  FILE=models/qwen4-35b-a3b-swift/Swift-Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00001-of-00002.gguf
+  DEFAULT_EFFORT=xhigh
+  if [[ $MODEL == qwen4-v2 ]]; then
+    FILE=models/qwen4-35b-a3b/Qwen4-35B-A3B-Uncensored-Heretic-v2-UD-Q4_K_XL-00001-of-00002.gguf
+    DEFAULT_EFFORT=high
+  fi
   args=(
-    --model "$D/Qwen4-35B-A3B-Uncensored-Heretic-v2-UD-Q4_K_XL-00001-of-00002.gguf"
+    --model "$FILE"
     --alias "${ALIAS:-qwen4-35b-a3b}"
     --ctx-size "${CTX:-131072}" --ubatch-size "${UBATCH:-2048}"
     # The 20B n-gram table (11 GB, file 2 of 2) stays on disk: only the rows a prompt uses are read
@@ -64,11 +71,11 @@ qwen4)
     --n-cpu-moe "${CPU_MOE:-41}" --moe-cache-mib "${MOE_CACHE:-6500}" --moe-cache-cpu-share "${MOE_CPU_SHARE:-0.5}"
     # The model's own template accepts only xhigh/high/low/off; ours adds aliases (none, minimal, medium)
     --chat-template-file templates/qwen4.jinja
-    ${EFFORT:+--reasoning-effort "$EFFORT"}
+    --reasoning-effort "${EFFORT:-$DEFAULT_EFFORT}"
     # Qwen's recommendation for thinking mode
     --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0
   )
-  # Built-in MTP layer (Qwen's 2026-12-07 version, see scripts/graft_mtp.py). 2 drafts beat 3 on prose
+  # Built-in MTP layer (Qwen's 2026-12-07 version; v2's was replaced with scripts/graft_mtp.py). 2 drafts beat 3 on prose
   if [[ $SPEC == 1 ]]; then
     args+=(--spec-type draft-mtp --spec-draft-n-max "${DRAFT_N:-2}")
   fi
@@ -96,7 +103,7 @@ inkling)
            --spec-draft-n-ubatch 64 --spec-draft-type-k q4_0 --spec-draft-type-v q4_0)
   fi
   ;;
-*) echo "unknown MODEL=$MODEL (qwen4 or inkling)" >&2; exit 1 ;;
+*) echo "unknown MODEL=$MODEL (qwen4, qwen4-v2 or inkling)" >&2; exit 1 ;;
 esac
 args+=("${common[@]}")
 
