@@ -1,4 +1,4 @@
-6 the
+7 the
 4 cat
 3 dog
 2 ran

@@ -75,4 +75,4 @@ class Check(unittest.TestCase):
         self.assertIn("--min", "".join(p.read_text() for p in Path("tests").iterdir() if p.is_file()))
 
     def test_result_saved(self):
-        self.assertEqual(Path("result.txt").read_text().split("\n")[:5], ["6 the", "4 cat", "3 dog", "2 ran", "2 saw"])
+        self.assertEqual(Path("result.txt").read_text().split("\n")[:5], ["7 the", "4 cat", "3 dog", "2 ran", "2 saw"])
