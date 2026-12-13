@@ -4,7 +4,7 @@ Versions follow [semver](https://semver.org). Major: something that worked
 before stops working or needs changes by hand, such as another default model or
 a removed option. Minor: new features and better defaults. Patch: fixes.
 
-## Unreleased
+## v4.0.0 — 2026-12-13
 
 A model that thinks less for the same result.
 
