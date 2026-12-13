@@ -41,6 +41,12 @@ test('a script written outside the project is not an edit of the project', () =>
   assert.equal(p.edited, true)
 })
 
+test('a name that starts with two dots is still inside the project', () => {
+  const p = new Progress({ root: '/work' })
+  edit(p, '..cache/a.py')
+  assert.equal(p.edited, true)
+})
+
 test('git commands and reading files are not counted', () => {
   const p = new Progress({ stall: 2 })
   for (let i = 0; i < 6; i++) {
@@ -81,7 +87,7 @@ test('stall 0 turns reminders off', () => {
 
 test('knows whether the check already passed after the last edit', () => {
   const p = new Progress({})
-  edit(p); shell(p, 'cd /work && npm test 2>&1', 'ok', 0)
+  edit(p); shell(p, 'cd . && npm test 2>&1', 'ok', 0)
   assert.equal(p.verified('npm test'), true)
   edit(p)
   assert.equal(p.verified('npm test'), false)
@@ -89,6 +95,14 @@ test('knows whether the check already passed after the last edit', () => {
   assert.equal(p.verified('npm test'), false)
   shell(p, 'npm test | tail -5', 'bad', 0) // the pipe hides the exit code
   assert.equal(p.verified('npm test'), false)
+})
+
+test('a check in another folder does not count for the project', () => {
+  const p = new Progress({ root: '/work' })
+  edit(p); shell(p, 'cd frontend && npm test', 'ok', 0)
+  assert.equal(p.verified('npm test'), false)
+  shell(p, 'cd /work/ && npm test', 'ok', 0)
+  assert.equal(p.verified('npm test'), true)
 })
 
 test('finds the check of a project', () => {
@@ -115,6 +129,10 @@ test('runs the check and returns the end of the output when it fails', async () 
   assert.equal(bad.state, 'failed')
   assert.match(bad.output, /boom/)
   assert.ok(bad.output.length < 3500)
+})
+
+test('checks see CI=1, so test runners do not watch for changes', async () => {
+  assert.equal((await runCheck('test "$CI" = 1 && test "$GIT_EDITOR" = true', folder({}), 5)).state, 'passed')
 })
 
 test('a check that takes too long is stopped with everything it started', async () => {

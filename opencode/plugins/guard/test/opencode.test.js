@@ -69,3 +69,16 @@ test('commands never wait for an editor, a pager or a password', { skip }, async
   const { last } = await run({}, [sh('echo "$GIT_EDITOR/$GIT_PAGER/$GIT_TERMINAL_PROMPT"'), { text: 'answer' }])
   assert.match(last, /true\/cat\/0/)
 })
+
+test('an interactive rebase fails loudly instead of doing nothing', { skip }, async () => {
+  const { last } = await run({}, [sh('git -c user.name=a -c user.email=a@b commit -q --allow-empty -m a; git rebase -i --root'), { text: 'answer' }])
+  assert.match(last, /no editor here/)
+})
+
+test('a check that never ends is tried once, not at every stop', { skip }, async () => {
+  const { requests, work } = await run({ Makefile: 'check:\n\techo x >> ../ran; sleep 60\n' },
+    [write('a.txt', '1'), { text: 'done' }], { seconds: 0.5 })
+  assert.equal(requests.length, 3) // the edit, the first stop, and the answer to the note about it
+  assert.match(JSON.stringify(requests.at(-1).messages), /did not finish/)
+  assert.equal(fs.readFileSync(path.join(work, '../ran'), 'utf8'), 'x\n')
+})

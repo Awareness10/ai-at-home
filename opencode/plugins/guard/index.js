@@ -3,13 +3,14 @@
 // - when it stops after changing files, the project's check runs; a failure goes back to it, `checks` times at most
 // - git never opens an editor, a pager or a password prompt: `git rebase --continue` would hang until the timeout
 // Options and defaults: {"stall": 8, "checks": 3, "seconds": 120}. 0 turns a part off.
-import { Progress, findCheck, runCheck } from './guard.js'
+import { ENV, Progress, findCheck, runCheck } from './guard.js'
 
 export default {
   id: 'guard',
   async setup(ctx) {
     const { stall = 8, checks = 3, seconds = 120 } = ctx.options ?? {}
     const sessions = new Map()
+    const tooSlow = new Set()
     const follow = (id) => {
       if (!sessions.has(id)) sessions.set(id, new Progress({ stall, root: ctx.location.directory }))
       return sessions.get(id)
@@ -24,7 +25,7 @@ export default {
     })
 
     await ctx.shell.hook('create.before', (event) => {
-      Object.assign(event.env, { GIT_EDITOR: 'true', GIT_PAGER: 'cat', PAGER: 'cat', GIT_TERMINAL_PROMPT: '0' })
+      Object.assign(event.env, ENV)
     })
 
     // Runs when the model has nothing left to do. Without a new message from here, the session ends its turn.
@@ -33,8 +34,12 @@ export default {
       if (!progress || background.length) return
       const say = (text) => ctx.session.synthetic({ sessionID, text: `[guard] ${text}` })
       const check = progress.edited && checks > 0 && findCheck(ctx.location.directory)
-      if (check && !progress.verified(check)) {
+      if (check && !tooSlow.has(check) && !progress.verified(check)) {
         const result = await runCheck(check, ctx.location.directory, seconds)
+        if (result.state === 'timeout') {
+          tooSlow.add(check) // once is enough: the user would wait at every stop
+          return say(`\`${check}\` did not finish in ${seconds} s and was stopped. If you have not tested your changes yet, run the tests that cover them. Otherwise give your summary.`)
+        }
         if (result.state === 'failed' && progress.checks < checks) {
           progress.checks++
           return say(`\`${check}\` fails after your changes:\n\n${result.output}\n\nFix the cause and run it again. If it already failed before your changes and is not part of the request, leave it and say so.`)

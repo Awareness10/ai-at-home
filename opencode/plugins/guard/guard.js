@@ -5,6 +5,13 @@ import path from 'node:path'
 
 const EDITS = new Set(['edit', 'write', 'patch'])
 
+/** For every command: git never waits for an editor, a pager or a password. `git rebase -i` fails with a hint,
+ * because with a silent editor it would succeed and change nothing. */
+export const ENV = {
+  GIT_EDITOR: 'true', GIT_PAGER: 'cat', PAGER: 'cat', GIT_TERMINAL_PROMPT: '0',
+  GIT_SEQUENCE_EDITOR: "sh -c 'echo no editor here: set GIT_SEQUENCE_EDITOR to a command that edits the list >&2; exit 1'",
+}
+
 /** Follows one session: is the model changing the project, or only running commands? */
 export class Progress {
   constructor({ stall = 8, root = '/' } = {}) {
@@ -22,7 +29,7 @@ export class Progress {
   after({ tool, input = {}, output = '', exit, ok }) {
     if (EDITS.has(tool)) {
       const file = path.resolve(this.root, input.path ?? '.')
-      if (ok && !path.relative(this.root, file).startsWith('..')) {
+      if (ok && (file + path.sep).startsWith(path.join(this.root, path.sep))) {
         this.edited = true
         this.fresh()
       }
@@ -30,7 +37,7 @@ export class Progress {
     }
     if (tool !== 'shell' || !ok) return
     const command = input.command ?? ''
-    if (exit === 0) this.passed.add(plain(command))
+    if (exit === 0 && this.inRoot(command)) this.passed.add(plain(command))
     if (!this.stall || /^\s*git\s/.test(command)) return
 
     this.commands++
@@ -44,6 +51,11 @@ export class Progress {
       return `[guard] ${this.commands} commands since your last edit. ` + (this.edited
         ? 'If every point of the request is done and the tests pass, finish now with your summary: no extra checks, no speed-ups nobody asked for. If something is wrong, fix that one thing.'
         : "If you are fixing or building something: make the smallest edit for ONE of the problems now, then run the project's tests. If you only have a question to answer: answer it now.")
+  }
+
+  inRoot(command) {
+    const folders = [...command.matchAll(/(?:^|[;&|(\n])\s*cd\s+["']?([^"'\s;&|]+)/g)].map((match) => path.resolve(this.root, match[1]))
+    return folders.every((folder) => folder === path.resolve(this.root))
   }
 
   /** Did the model itself run this check successfully after its last edit? */
@@ -86,7 +98,9 @@ export function findCheck(dir) {
 export function runCheck(command, cwd, seconds) {
   return new Promise((done) => {
     // its own process group, so a timeout also ends what the tests started
-    const child = spawn('bash', ['-c', command], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn('bash', ['-c', command], {
+      cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...ENV, CI: '1' }, // CI=1: no watch mode
+    })
     let output = '', late = false
     const add = (data) => { output = (output + data).slice(-3000) }
     child.stdout.on('data', add)
