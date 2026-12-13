@@ -143,6 +143,39 @@ loop. opencode compacts at its context limit minus its buffer, so set `limit.con
 - The VRAM cache is allocated in full at start, so the "VRAM after load" is the peak; 7000 MiB peaked at
   15.65 GB, too close to the ~15.8 GB at which the lock screen froze once.
 
+## Effort `low`, Swift and heretic v3 against the default
+
+Measured 2026-12-13, same tasks and limits as in the next section, settings of v3.1.0 (8192 tokens per thought, guard
+plugin). Only the model or the effort differs. All files are UD-Q4_K_XL.
+
+- **Swift**: [Swift-Qwen4 heretic](https://huggingface.co/OS-Software/Swift-Qwen4-35B-A3B-Uncensored-Heretic-GGUF), a
+  finetune that thinks less ([original card](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B)), with the same kind of edit.
+- **v3**: [heretic v3](https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF), the successor of our v2.
+
+| Hidden tests passed | v2 `high` (default) | v2 `low` | Swift `high` | Swift `xhigh` | v3 `high` |
+|---|---|---|---|---|---|
+| `pool` (of 16) | 16, 13, 16, 15 | 13, 14, 14, 14 | 14, 15, 15, 16 | 16, 15, 16, 15 | 16, 15, 15, 14 |
+| `sheet` (of 14) | 13, 13, 14, 11 | 12, 14, 13, 14 | 13, 13, 13, 13 | 14, 13, 10, 12 | 11, 13, 10, 10 |
+| `platformer` (of 10) | 10, 10, 7, 10 | 9, 7, 10, 10 | 10, 10, 9, 7 | 10, 10, 10, 10 | 7, 10, 10, 9 |
+| Average | 92% | 90% | 92% | **95%** | 87% |
+| Everything right, of 12 | 6 | 4 | 3 | **7** | 3 |
+| Time, average | 683 s | 520 s | **223 s** | 356 s | 293 s |
+| Stopped at 20 minutes | 4 | 1 | 0 | 0 | 0 |
+| Output tokens, average | 58K | 46K | 18K | 30K | 25K |
+
+| Small command line tasks | v2 `high` | Swift `high` | Swift `xhigh` | v3 `high` |
+|---|---|---|---|---|
+| `rustlog` (of 15), `gitmerge` (of 14), one run each | 15, 14 | 15, 14 | 15, 14 | 15, 14 |
+| `cwords` (of 15) | 15, 14, 14, 14, 14, 14 | 13 | 12, 14, 14, 13, 14 | 10 |
+
+- Swift saves time without a visible loss of score. At `xhigh` it takes half the time of the default. Its lead of 2-3
+  points is within the noise of 12 runs; the time and the missing timeouts are the clear difference.
+- Swift is weaker on `cwords` (13.4 against 14.2 on average) and at `xhigh` uneven on `sheet` (10 to 14). It misses
+  `test_bad_formula_changes_nothing` in 7 of 8 runs, v2 at `high` in 1 of 4.
+- v2 at `low` is faster than at `high`, but never got `pool` completely right.
+- v3 is the weakest here, mostly because of `sheet`.
+- Not measured: v2 at `xhigh`, long sessions, anything but coding.
+
 ## opencode: 400 or 8192 tokens per thought
 
 Measured in the night to 2026-12-13 with `bench/agent/`: hidden tests, 20 minutes per run, opencode 2.5.0. This
@@ -183,8 +216,7 @@ settings; the C project (`make check` with AddressSanitizer) 14 or 15 of 15. The
   no better, and 11-12 of 14 on `sheet` with the strictest version. The v3.0.0 rules and skills stay.
 - A last step "compare your work with the request" before the end: 14 runs, no hidden test gained in the 11 where it can be
   scored, 30-50% more time. (The three git runs were complete at the end, snapshots don't show when.)
-- Effort `low` with 8192: scores like `high` (15/16, 13/14, 10/10) and two to five times faster on `pool` and the small
-  tasks. One run per task, so worth a longer test.
+- Effort `low` with 8192: 15/16, 13/14, 10/10 in one run per task. The longer test is in the section above.
 - The [opencode LoRA](https://huggingface.co/harness-hub/Qwen4-35B-A3B-opencode-adapted-xhigh-preview)
   (`scripts/lora_to_gguf.py`, effort `xhigh`): 14/16, 13/14, 4/10 and slower. It was trained on the original model, not heretic.
   Note: llama-server applies a LoRA at scale 1 to requests that don't name it, also with `--lora-init-without-apply`.
