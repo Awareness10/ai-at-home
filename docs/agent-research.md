@@ -37,4 +37,4 @@ are the authors' own and mostly from few runs. "Summary" means read through an a
 | Larger quants: reports contradict each other | [74](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/discussions/74), [16](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/discussions/16) |
 
 We have a time limit too, the user's patience, so a model that needs fewer tokens helps here. Our own comparison is in
-`docs/qwen4.md`.
+[benchmarking.md](benchmarking.md).
