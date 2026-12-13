@@ -1,9 +1,11 @@
 # Backlog
 
-Next steps, most useful first. Measurements and background: `docs/qwen4.md` (current model) and `docs/inkling.md`.
+Next steps, most useful first. Measurements and background: `docs/benchmarking.md` (agent tests), `docs/qwen4.md` (current model) and `docs/inkling.md`.
 
-- **Qwen4: Swift at `xhigh` as default?** Same or better scores in half the time (`docs/qwen4.md`). Needs the model in
-  `model.yml` and `run.sh`, and a speed and needle check. `graft_mtp.py` isn't needed for it.
+- **Qwen4: Swift `high` or `xhigh`?** `high` is a third faster, `xhigh` scored 3 points more, which can be chance
+  (`docs/benchmarking.md`). 8 more rounds each would tell (about 4 hours).
+- **Qwen4: rules in the README that the model never checks**, the most common miss. An `AGENTS.md` rule "try every rule of
+  the README once" is worth a test.
 - **llama.cpp update**: d521ac526 (faster sparse attention with a quantized KV cache) is newer than our build. Compare
   with `bench/speed.py`. [Issue 34508](https://github.com/ggml-org/llama.cpp/issues/34508) reports wrong output from the
   in-graph expert cache, not reproduced upstream (`LLAMA_MOE_CACHE_IN_GRAPH=0` turns it off).

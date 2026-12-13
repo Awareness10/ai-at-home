@@ -4,6 +4,21 @@ Versions follow [semver](https://semver.org). Major: something that worked
 before stops working or needs changes by hand, such as another default model or
 a removed option. Minor: new features and better defaults. Patch: fixes.
 
+## Unreleased
+
+A model that thinks less for the same result.
+
+- **Upgrading**: download the new model (README, step 2; its second file is the
+  same as the old one's, so a copy saves 11.5 GB), then restart the server and
+  run `./setup.sh && opencode service restart`.
+- **Default model**: OS-Software Swift-Qwen4-35B-A3B-Uncensored-Heretic,
+  UD-Q4_K_XL. On the hard coding tasks it scores like the old one in about half
+  the time, and no run hit the 20-minute limit. `MODEL=qwen4-v2` starts the old
+  one.
+- **Default effort**: `xhigh` (`high` for `MODEL=qwen4-v2`).
+- **`docs/benchmarking.md`**: how we test, all results, and why the setup is
+  what it is.
+
 ## v3.1.0 — 2026-12-13
 
 Room to think, and a plugin that keeps the model on course.
