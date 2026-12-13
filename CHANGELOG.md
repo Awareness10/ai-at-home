@@ -1,10 +1,10 @@
 # Changelog
 
-Versions follow [semver](https://semver.org). A change of default model, of
-`run.sh` defaults or of the generated opencode config is a major bump, since
-anyone pulling gets a different setup.
+Versions follow [semver](https://semver.org). Major: something that worked
+before stops working or needs changes by hand, such as another default model or
+a removed option. Minor: new features and better defaults. Patch: fixes.
 
-## Unreleased
+## v3.1.0 — 2026-12-13
 
 Room to think, and a plugin that keeps the model on course.
 
