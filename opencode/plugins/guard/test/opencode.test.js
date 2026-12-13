@@ -65,13 +65,6 @@ test('puts the reminder in the result the model reads', { skip }, async () => {
   assert.match(last, /\[guard\] 2 commands/)
 })
 
-test('asks once for a comparison with the request', { skip }, async () => {
-  const { requests, last } = await run({ Makefile: 'check:\n\ttrue\n' },
-    [write('a.txt', '1'), write('a.txt', '2'), write('a.txt', '3'), { text: 'done' }, write('a.txt', '4'), { text: 'done' }], { review: 3 })
-  assert.equal(requests.length, 6)
-  assert.match(last, /request/)
-})
-
 test('commands never wait for an editor, a pager or a password', { skip }, async () => {
   const { last } = await run({}, [sh('echo "$GIT_EDITOR/$GIT_PAGER/$GIT_TERMINAL_PROMPT"'), { text: 'answer' }])
   assert.match(last, /true\/cat\/0/)

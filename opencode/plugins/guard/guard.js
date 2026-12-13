@@ -8,7 +8,7 @@ const EDITS = new Set(['edit', 'write', 'patch'])
 /** Follows one session: is the model changing the project, or only running commands? */
 export class Progress {
   constructor({ stall = 8, root = '/' } = {}) {
-    Object.assign(this, { stall, root, edits: 0, edited: false, checks: 0, reviewed: false })
+    Object.assign(this, { stall, root, edited: false, checks: 0 })
     this.fresh()
   }
 
@@ -24,7 +24,6 @@ export class Progress {
       const file = path.resolve(this.root, input.path ?? '.')
       if (ok && !path.relative(this.root, file).startsWith('..')) {
         this.edited = true
-        this.edits++
         this.fresh()
       }
       return
@@ -55,7 +54,7 @@ export class Progress {
 }
 
 /** The last command of a line, without redirections. A pipe hides the exit code, so it stays and matches nothing. */
-export const plain = (command) => command.split(/&&|;|\n/).at(-1).replace(/\s*\d?>(&\d|\s*\S+)/g, '').replace(/\bpython3\b/, 'python').trim()
+const plain = (command) => command.split(/&&|;|\n/).at(-1).replace(/\s*\d?>(&\d|\s*\S+)/g, '').replace(/\bpython3\b/, 'python').trim()
 
 const read = (dir, name) => {
   try { return fs.readFileSync(path.join(dir, name), 'utf8') } catch { return undefined }

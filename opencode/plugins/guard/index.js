@@ -1,15 +1,14 @@
 // Keeps the model on course, in code instead of in the prompt (why: docs/agent-research.md):
 // - after `stall` commands without an edit, or three times the same output, the tool result ends with a reminder
 // - when it stops after changing files, the project's check runs; a failure goes back to it, `checks` times at most
-// - with `review`, after that many edits, it is asked once to compare its work with the request
 // - git never opens an editor, a pager or a password prompt: `git rebase --continue` would hang until the timeout
-// Options and defaults: {"stall": 8, "checks": 3, "review": 0, "seconds": 120}. 0 turns a part off.
-import { Progress, findCheck, plain, runCheck } from './guard.js'
+// Options and defaults: {"stall": 8, "checks": 3, "seconds": 120}. 0 turns a part off.
+import { Progress, findCheck, runCheck } from './guard.js'
 
 export default {
   id: 'guard',
   async setup(ctx) {
-    const { stall = 8, checks = 3, review = 0, seconds = 120 } = ctx.options ?? {}
+    const { stall = 8, checks = 3, seconds = 120 } = ctx.options ?? {}
     const sessions = new Map()
     const follow = (id) => {
       if (!sessions.has(id)) sessions.set(id, new Progress({ stall, root: ctx.location.directory }))
@@ -40,11 +39,6 @@ export default {
           progress.checks++
           return say(`\`${check}\` fails after your changes:\n\n${result.output}\n\nFix the cause and run it again. If it already failed before your changes and is not part of the request, leave it and say so.`)
         }
-        if (result.state === 'passed') progress.passed.add(plain(check))
-      }
-      if (review && !progress.reviewed && progress.edits >= review) {
-        progress.reviewed = true
-        return say('Before you finish, once: read the request and the rules it points to (README) again. For every point, name the test that proves it; where there is none, write it and run it. Fix what fails. Then give your summary.')
       }
       sessions.delete(sessionID) // the turn is over, the next one starts from zero
     })
