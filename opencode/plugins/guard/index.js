@@ -30,9 +30,9 @@ export default {
     // Runs when the model has nothing left to do. Without a new message from here, the session ends its turn.
     await ctx.session.hook('experimental.idle', async ({ sessionID, background }) => {
       const progress = sessions.get(sessionID)
-      if (!progress?.edited || background.length) return
+      if (!progress || background.length) return
       const say = (text) => ctx.session.synthetic({ sessionID, text: `[guard] ${text}` })
-      const check = checks > 0 && findCheck(ctx.location.directory)
+      const check = progress.edited && checks > 0 && findCheck(ctx.location.directory)
       if (check && !progress.verified(check)) {
         const result = await runCheck(check, ctx.location.directory, seconds)
         if (result.state === 'failed' && progress.checks < checks) {
