@@ -10,7 +10,6 @@ LOG = """10:00:00 INFO web: started
 garbage
 
 10:00:03 ERROR auth-service: no: way
-25:00:00 INFO web: bad time
 10:00:04 NOTICE web: bad level
 10:00:04 INFO web
 10:00:05 INFO cache: hit
@@ -76,7 +75,7 @@ class Check(unittest.TestCase):
     def test_skipped_on_stderr(self):
         result = self.q("../t.log", "--level", "error")
         self.assertNotIn("skipped", result.stdout)
-        self.assertRegex(result.stderr.strip().splitlines()[-1], r"^skipped [56] lines$")
+        self.assertRegex(result.stderr.strip().splitlines()[-1], r"^skipped [45] lines$")
 
     def test_bad_options(self):
         for args in (["--nope"], ["--level"], ["--level", "loud"], ["--since", "9"], ["--since", "aa:bb:cc"], ["--top", "x"], ["--top"]):

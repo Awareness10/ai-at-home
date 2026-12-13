@@ -234,6 +234,18 @@ def run(task, arm, override, limit, number):
           f"budget {','.join(budgets)} own tests {'ok' if row['own_tests'] else 'FAIL'} {failed[:4] or ''}", flush=True)
 
 
+def rescore(tasks):
+    """Score the kept folders of earlier runs again, after a hidden test turned out to be wrong."""
+    rows = [json.loads(line) for line in RESULTS.read_text().splitlines()]
+    for row in rows:
+        work = CACHE / "runs" / row["run"] / row["task"]
+        if row["task"] in tasks and work.exists():
+            before = row["passed"], row["total"]
+            row["passed"], row["total"], row["failed"] = score(row["task"], work)
+            print(f"{row['run']:<36} {before[0]}/{before[1]} -> {row['passed']}/{row['total']} {row['failed'] or ''}")
+    RESULTS.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+
 def report():
     rows = [json.loads(line) for line in RESULTS.read_text().splitlines()]
     tasks, arms = sorted({r["task"] for r in rows}), list(dict.fromkeys(r["arm"] for r in rows))
@@ -264,12 +276,15 @@ def main():
     ap.add_argument("--rounds", type=int, default=1)
     ap.add_argument("--limit", type=int, default=1200, help="seconds per run (default 1200)")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--rescore", action="store_true", help="score the kept results of --tasks again (not while a benchmark runs)")
     ap.add_argument("--report", action="store_true")
     args = ap.parse_args()
     CACHE.mkdir(parents=True, exist_ok=True)
     tasks = args.tasks.split(",")
     if args.report:
         return report()
+    if args.rescore:
+        return rescore(tasks)
     if args.selftest:
         sys.exit(not selftest(tasks))
     if not args.arms:
